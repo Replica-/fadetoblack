@@ -4,6 +4,7 @@
  */
 
 #include "game.h"
+#include "trigo.h"
 
 void Game::updateInput() {
 	int currentInput = getCurrentInput();
@@ -289,7 +290,15 @@ void Game::updateGameInput() {
 	if (_params.mouseMode || _params.touchMode) {
 		updateMouseInput();
 	}
+	const uint8_t dirMask = inp.dirMask;
+	const bool altKey = inp.altKey;
 	bool ctrlKey = inp.ctrlKey;
+	bool shiftKeyMouseLook = inp.shiftKey;
+	const bool backStepKey = inp.backStepKey;
+	const bool footStepKey = inp.footStepKey;
+	if (isMouseLookActive()) {
+		updateMouseLookInput();
+	}
 	if ((_params.cheats & kCheatActivateButtonToShoot) != 0) {
 		if (isConradInShootingPos()) {
 			if (inp.spaceKey) {
@@ -334,6 +343,776 @@ void Game::updateGameInput() {
 	inp.ctrlKey = ctrlKey;
 	inp.enterKey = enterKey;
 	inp.shiftKey = shiftKey;
+	if (isMouseLookActive()) {
+		// undo the per-tick translations made by updateMouseLookInput
+		inp.dirMask = dirMask;
+		inp.altKey = altKey;
+		inp.shiftKey = shiftKeyMouseLook;
+		inp.backStepKey = backStepKey;
+		inp.footStepKey = footStepKey;
+	}
+}
+
+// Hostile object types (GameObject::specialData[1][21]) - see playDeathCutscene()
+static bool isHostileObjectType(int type) {
+	switch (type) {
+	case 8:
+	case 16:
+	case 0x100:
+	case 0x800:
+	case 0x8000:
+	case 0x10000:
+	case 0x20000:
+	case 0x40000:
+	case 0x80000:
+	case 0x100000:
+	case 0x200000:
+	case 0x800000:
+	case 0x1000000:
+	case 0x2000000:
+		return true;
+	}
+	return false;
+}
+
+// Interactables for the mouse look scheme: doors and the game's action triggers
+// (invisible 'contact' objects with flags 0xe0 and a script: door switches, locks,
+// cupboards...). Furniture has no script and is not listed.
+static bool isActionTrigger(const GameObject *o) {
+	if ((o->flags[1] & 0xe0) != 0xe0 || o->scriptKey == 0) {
+		return false;
+	}
+	// controllers of hostile objects (morph guns...) use the same flags
+	return !(o->o_parent && isHostileObjectType(o->o_parent->specialData[1][21]));
+}
+
+// true if no solid wall cell lies between the two points
+bool Game::hasLineOfSight(int x0, int z0, int x1, int z1) const {
+	const int dx = (x1 - x0) >> kPosShift;
+	const int dz = (z1 - z0) >> kPosShift;
+	const int steps = (ABS(dx) > ABS(dz) ? ABS(dx) : ABS(dz)) / 2 + 1;
+	const int xTarget = x1 >> (4 + kPosShift);
+	const int zTarget = z1 >> (4 + kPosShift);
+	for (int i = 1; i < steps; ++i) {
+		const int x = (x0 + (int)((int64_t)(x1 - x0) * i / steps)) >> (4 + kPosShift);
+		const int z = (z0 + (int)((int64_t)(z1 - z0) * i / steps)) >> (4 + kPosShift);
+		if (x < 0 || x >= kMapSizeX || z < 0 || z >= kMapSizeZ) {
+			return false;
+		}
+		if (x == xTarget && z == zTarget) {
+			return true;
+		}
+		if (_sceneCellMap[x][z].type == 1) {
+			return false;
+		}
+	}
+	return true;
+}
+
+int Game::collectInteractables(Interactable *list, int max) {
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply) {
+		return 0;
+	}
+	static const int kRadius = 3; // cells
+	const int x0 = o_ply->xPosParent + o_ply->xPos;
+	const int z0 = o_ply->zPosParent + o_ply->zPos;
+	const int cx = x0 >> (4 + kPosShift);
+	const int cz = z0 >> (4 + kPosShift);
+	int count = 0;
+	for (int x = cx - kRadius; x <= cx + kRadius; ++x) {
+		for (int z = cz - kRadius; z <= cz + kRadius; ++z) {
+			if (x < 0 || x >= kMapSizeX || z < 0 || z >= kMapSizeZ) {
+				continue;
+			}
+			CellMap *cell = &_sceneCellMap[x][z];
+			for (CollisionSlot *slot = cell->colSlot; slot; slot = slot->next) {
+				GameObject *o = slot->o;
+				if (!o || !isActionTrigger(o)) {
+					continue;
+				}
+				bool dup = false;
+				for (int i = 0; i < count && !dup; ++i) {
+					dup = (list[i].o == o);
+				}
+				if (!dup && count < max) {
+					Interactable *it = &list[count];
+					it->o = o;
+					it->x = o->xPosParent + o->xPos + (o->xFrm1 + o->xFrm2) / 2;
+					it->z = o->zPosParent + o->zPos + (o->zFrm1 + o->zFrm2) / 2;
+					++count;
+				}
+			}
+		}
+	}
+	// distance, angle to the aim direction and visibility
+	int n = 0;
+	for (int i = 0; i < count; ++i) {
+		Interactable it = list[i];
+		const int dx = (it.x - x0) >> kPosShift;
+		const int dz = (it.z - z0) >> kPosShift;
+		it.dist = fixedSqrt(dx * dx + dz * dz);
+		int a = (getAngleFromPos(it.x - x0, it.z - z0) - getAimYaw(o_ply)) & 1023;
+		if (a >= 512) {
+			a -= 1024;
+		}
+		it.angle = a;
+		if (it.dist <= kRadius * 16 && hasLineOfSight(x0, z0, it.x, it.z)) {
+			list[n++] = it;
+		}
+	}
+	return n;
+}
+
+// the interactable the crosshair points at, within reach: left click activates it
+bool Game::isAimingAtInteractiveObject(GameObject **found) {
+	if (found) {
+		*found = 0;
+	}
+	Interactable list[kInteractablesMax];
+	const int count = collectInteractables(list, kInteractablesMax);
+	const int best = getTargetedInteractable(list, count);
+	if (best >= 0 && found) {
+		*found = list[best].o;
+	}
+	return best >= 0;
+}
+
+int Game::getTargetedInteractable(const Interactable *list, int count) const {
+	static const int kReach = 40;    // units, a cell is 16 (the player walks there)
+	static const int kMaxAngle = 90; // ~32 degrees either side of the crosshair
+	int best = -1;
+	for (int i = 0; i < count; ++i) {
+		if (list[i].dist <= kReach && ABS(list[i].angle) <= kMaxAngle) {
+			if (best < 0 || ABS(list[i].angle) < ABS(list[best].angle)) {
+				best = i;
+			}
+		}
+	}
+	return best;
+}
+
+// marker above each nearby interactable, the targeted one is highlighted
+void Game::drawInteractableMarkers() {
+	if (!isMouseLookActive() || isConradInShootingPos()) {
+		return;
+	}
+	Interactable list[kInteractablesMax];
+	const int count = collectInteractables(list, kInteractablesMax);
+	const int best = getTargetedInteractable(list, count);
+	_render->setupProjection(kProjGame);
+	_render->setIgnoreDepth(true);
+	static int frame = 0;
+	++frame;
+	for (int i = 0; i < count; ++i) {
+		const int bob = (g_sin[(frame * 8 + i * 128) & 1023] * 2) >> 15;
+		_render->beginObjectDraw(list[i].x, (kGroundY - 26 + bob) << kPosShift, list[i].z, _yInvRotObserver, kPosShift);
+		_render->drawMarker(i == best);
+		_render->endObjectDraw();
+	}
+}
+
+// Translate the mouse look scheme into the original game inputs for this tick:
+//   W            run forward (up)
+//   S            walk backward (repeated back steps)
+//   C            duck (down)
+//   A/D          side step (shift + left/right), mouse steers when running
+//   left click   gun out: shoot (ctrl), otherwise activate the targeted interactable
+//   right click  draw / holster the gun (alt)
+void Game::updateMouseLookInput() {
+	const bool forward = (inp.dirMask & kInputDirUp) != 0;
+	const bool backward = inp.backStepKey;
+	const uint8_t sideMask = inp.dirMask & (kInputDirLeft | kInputDirRight);
+	const bool shiftKeyWalk = inp.shiftKey; // the walk key, before A/D add the side step
+	if (sideMask == kInputDirLeft || sideMask == kInputDirRight) {
+		if (forward || backward) {
+			// the mouse is steering, ignore the turn keys
+			inp.dirMask &= ~(kInputDirLeft | kInputDirRight);
+		} else {
+			inp.shiftKey = true;
+		}
+	}
+	// strafe running: A/D while running (or slowing down) or backing up push the player
+	// sideways each tick (applyStrafePush), he keeps facing the aim. Standing still A/D
+	// are the side step of the game.
+	_strafeDir = 0;
+	_strafeOffset = _strafeTarget = 0;
+	_userMoving = forward || backward;
+	if (!isConradInShootingPos() && (sideMask == kInputDirLeft || sideMask == kInputDirRight) && (forward || backward || _plyMoving)) {
+		_strafeDir = (sideMask == kInputDirLeft) ? -1 : 1;
+		_strafeTarget = (backward ? -1 : 1) * _strafeDir * 72; // drawn twist, ~25 degrees
+		_userMoving = true;
+		inp.dirMask &= ~(kInputDirLeft | kInputDirRight);
+		inp.shiftKey = shiftKeyWalk;
+	}
+	if (backward) {
+		// the back step triggers on key press, re-press it every other tick to keep walking
+		inp.backStepKey = (_ticks & 1) == 0;
+	}
+	const bool aiming = isConradInShootingPos();
+	if (forward && aiming) {
+		// gun out: creep forward with the steps of the game (like the back steps of S),
+		// the gun stays out. The step triggers on key press, re-press every other tick.
+		inp.dirMask &= ~kInputDirUp;
+		inp.footStepKey = (_ticks & 1) == 0;
+	}
+	_forwardPrev = forward;
+	if (_mouseLeftPressed) {
+		_mouseLeftPressed = false;
+		GameObject *target = 0;
+		if (aiming) {
+			// fire, below
+		} else if (!isAimingAtInteractiveObject(&target) || !target) {
+			if (_mouseGunToggleTicks == 0) {
+				_mouseGunToggleTicks = 2; // draw the gun
+			}
+		} else {
+			_autoUseTarget = target;
+			_autoUseTicks = 0;
+			_autoUseStuckTicks = 0;
+			// face this way when using it: the triggers expect the player to face the object
+			GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+			const int dx = target->xPosParent + target->xPos + (target->xFrm1 + target->xFrm2) / 2 - (o_ply->xPosParent + o_ply->xPos);
+			const int dz = target->zPosParent + target->zPos + (target->zFrm1 + target->zFrm2) / 2 - (o_ply->zPosParent + o_ply->zPos);
+			_autoUseYaw = getAngleFromPos(dx, dz) & 1023;
+		}
+	}
+	updateAutoUse();
+	if (_mouseRightPressed) {
+		_mouseRightPressed = false;
+		if (!aiming && _mouseGunToggleTicks == 0) {
+			_mouseGunToggleTicks = 2; // draw the gun
+		}
+	}
+	if ((_mouseLeftDown || _mouseRightDown) && aiming) {
+		inp.ctrlKey = true; // fire
+		_fireOverrideTicks = 8;
+	}
+	if (_mouseGunToggleTicks > 0) {
+		--_mouseGunToggleTicks;
+		inp.altKey = true;
+	}
+}
+
+// The game's action button only reaches triggers whose box overlaps the player (see
+// sendMessage), so a click on a trigger walks the player into it, then presses action.
+// Ray from the camera through the crosshair (the aim yaw): the first enemy before a
+// wall is the target of the player's shot, otherwise the point on the wall.
+static bool isShootableTarget(const GameObject *o) {
+	if (o->state != 1 || (o->xFrm1 == o->xFrm2 && o->zFrm1 == o->zFrm2)) {
+		return false;
+	}
+	const int type = o->specialData[1][21];
+	return type != 8 && isHostileObjectType(type); // 8 are the shots
+}
+
+void Game::updateCrosshairTarget() {
+	_crossTarget = 0;
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply || !_mouseLookOverride) {
+		_aimConvergence = 0;
+		return;
+	}
+	const int aim = getAimYaw(o_ply);
+	const int sinA = g_sin[aim];
+	const int cosA = g_cos[aim];
+	const int xPly = o_ply->xPosParent + o_ply->xPos;
+	const int zPly = o_ply->zPosParent + o_ply->zPos;
+	// along the ray, from the camera to far away or a wall
+	static const int kStep = 2;     // units
+	static const int kRange = 400;  // units
+	int xHit = _mainCam.x + sinA * kRange, zHit = _mainCam.z + cosA * kRange;
+	for (int d = 4; d <= kRange; d += kStep) {
+		const int x = _mainCam.x + sinA * d;
+		const int z = _mainCam.z + cosA * d;
+		const int cx = x >> (4 + kPosShift);
+		const int cz = z >> (4 + kPosShift);
+		if (cx < 0 || cx >= kMapSizeX || cz < 0 || cz >= kMapSizeZ) {
+			xHit = x;
+			zHit = z;
+			break;
+		}
+		CellMap *cell = &_sceneCellMap[cx][cz];
+		bool found = false;
+		for (CollisionSlot *slot = cell->colSlot; slot && !found; slot = slot->next) {
+			GameObject *o = slot->o;
+			if (o == o_ply || !isShootableTarget(o)) {
+				continue;
+			}
+			const int ox = o->xPosParent + o->xPos;
+			const int oz = o->zPosParent + o->zPos;
+			const int m = 2 << kPosShift;
+			if (x >= ox + o->xFrm1 - m && x <= ox + o->xFrm2 + m && z >= oz + o->zFrm1 - m && z <= oz + o->zFrm2 + m) {
+				_crossTarget = o;
+				found = true;
+			}
+		}
+		if (found) {
+			xHit = _crossTarget->xPosParent + _crossTarget->xPos;
+			zHit = _crossTarget->zPosParent + _crossTarget->zPos;
+			break;
+		}
+		if (cell->type == 1) {
+			xHit = x;
+			zHit = z;
+			break;
+		}
+	}
+	_crossX = xHit;
+	_crossZ = zHit;
+	int a = (getAngleFromPos(xHit - xPly, zHit - zPly) - aim) & 1023;
+	if (a >= 512) {
+		a -= 1024;
+	}
+	_aimConvergence = CLIP(a, -64, 64);
+}
+
+// The shot of the player (hitscan to the locked target, or a bullet flying straight)
+// goes to the enemy under the crosshair, or straight to the crosshair point.
+void Game::applyFireOverride() {
+	if (_fireOverrideTicks <= 0) {
+		return;
+	}
+	--_fireOverrideTicks;
+	if (_crossTarget) {
+		_varsTable[12] = _crossTarget->objKey;
+		if (_varsTable[13] < 16) {
+			_varsTable[13] = 16;
+		}
+	} else {
+		_varsTable[12] = 0;
+		_varsTable[13] = 0;
+	}
+}
+
+// Strafe running: move the player sideways (relative to the aim) after the game logic
+// moved him for this tick, if the place is free (same collision test as the game).
+void Game::applyStrafePush(int xBefore, int zBefore) {
+	GameObject *o = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o) {
+		_plyMoving = false;
+		return;
+	}
+	// moving: the game moved him this tick (running, slowing down, stepping)
+	const int moved = (ABS(o->xPosParent + o->xPos - xBefore) + ABS(o->zPosParent + o->zPos - zBefore)) >> kPosShift;
+	// the run animation moves the player in bursts (a stride is 4 ticks): moving if he
+	// moved in one of the last 4 ticks
+	if (moved > 0) {
+		_plyMovingTicks = 4;
+	} else if (_plyMovingTicks > 0) {
+		--_plyMovingTicks;
+	}
+	_plyMoving = (_plyMovingTicks > 0);
+	if (_strafeDir == 0 || !isMouseLookActive() || isConradInShootingPos()) {
+		return;
+	}
+	static const int kStrafeStep = 3 << 14; // 1.5 units per tick
+	const int a = (getAimYaw(o) + _strafeDir * 256) & 1023;
+	for (int step = kStrafeStep; step >= kStrafeStep / 2; step /= 2) {
+		const int dx = (int)(((int64_t)g_sin[a] * step) >> 15);
+		const int dz = (int)(((int64_t)g_cos[a] * step) >> 15);
+		const int x = o->xPosParent + o->xPos + dx;
+		const int z = o->zPosParent + o->zPos + dz;
+		// the test writes variables the scripts read: keep them
+		const int32_t var21 = _varsTable[21], var32 = _varsTable[32];
+		GameObject *refObject = _updateGlobalPosRefObject;
+		GameObject *o_current = _currentObject;
+		_currentObject = o;
+		CollisionSlot2 slots2[65];
+		slots2[0].box = -1;
+		const bool free = setCollisionSlotsUsingCallback2(o, x, z, &Game::collisionSlotCb3, ~1, slots2);
+		_varsTable[21] = var21;
+		_varsTable[32] = var32;
+		_updateGlobalPosRefObject = refObject;
+		if (free) {
+			o->xPos += dx;
+			o->zPos += dz;
+			o->xPosWorld += dx;
+			o->zPosWorld += dz;
+			resetCollisionSlot(o);
+			setCollisionSlotsUsingCallback1(x, z, &Game::collisionSlotCb2);
+			CellMap *cell = getCellMapShr19(x, z);
+			const int room = (cell->room != 0) ? cell->room : cell->room2;
+			if (room != 0) {
+				o->room = room;
+			}
+			_currentObject = o_current;
+			return;
+		}
+		_currentObject = o_current;
+	}
+}
+
+void Game::updateAutoUse() {
+	if (_autoUseSettleTicks > 0) {
+		// stand still so the player is back to idle (action is ignored while walking)
+		if (--_autoUseSettleTicks == 0) {
+			inp.spaceKey = true;
+		}
+		return;
+	}
+	if (!_autoUseTarget) {
+		return;
+	}
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	const bool playerMoves = (inp.dirMask != 0) || inp.backStepKey || isConradInShootingPos();
+	if (!o_ply || playerMoves || _autoUseTicks > 60) {
+		_autoUseTarget = 0; // cancelled: the player moved, drew the gun or could not get there
+		return;
+	}
+	GameObject *o = _autoUseTarget;
+	const int xPly = o_ply->xPosParent + o_ply->xPos;
+	const int zPly = o_ply->zPosParent + o_ply->zPos;
+	if (testCollisionSlotRect2(o_ply, o, xPly, zPly)) {
+		o_ply->pitch = _autoUseYaw;
+		_autoUseSettleTicks = (_autoUseTicks == 0) ? 1 : 4;
+		_autoUseTarget = 0;
+		return;
+	}
+	const int xTarget = o->xPosParent + o->xPos + (o->xFrm1 + o->xFrm2) / 2;
+	const int zTarget = o->zPosParent + o->zPos + (o->zFrm1 + o->zFrm2) / 2;
+	if (_autoUseTicks != 0 && ABS(xPly - _autoUseLastX) < (1 << 13) && ABS(zPly - _autoUseLastZ) < (1 << 13)) {
+		if (++_autoUseStuckTicks > 6) {
+			// blocked before reaching the trigger box (furniture on the way): when the
+			// box is close, step into its nearest point, like the game itself aligns the
+			// player when using something, then press action
+			const int x1 = o->xPosParent + o->xPos + o->xFrm1 + (1 << kPosShift);
+			const int x2 = o->xPosParent + o->xPos + o->xFrm2 - (1 << kPosShift);
+			const int z1 = o->zPosParent + o->zPos + o->zFrm1 + (1 << kPosShift);
+			const int z2 = o->zPosParent + o->zPos + o->zFrm2 - (1 << kPosShift);
+			const int xNew = (x1 < x2) ? CLIP(xPly, x1, x2) : xTarget;
+			const int zNew = (z1 < z2) ? CLIP(zPly, z1, z2) : zTarget;
+			const int dist = (ABS(xNew - xPly) + ABS(zNew - zPly)) >> kPosShift;
+			const int cx = xNew >> (4 + kPosShift);
+			const int cz = zNew >> (4 + kPosShift);
+			if (dist <= 24 && cx >= 0 && cx < kMapSizeX && cz >= 0 && cz < kMapSizeZ && _sceneCellMap[cx][cz].type != 1 && hasLineOfSight(xPly, zPly, xNew, zNew)) {
+				o_ply->xPos = xNew - o_ply->xPosParent;
+				o_ply->zPos = zNew - o_ply->zPosParent;
+				resetCollisionSlot(o_ply);
+				GameObject *o_current = _currentObject;
+				_currentObject = o_ply;
+				setCollisionSlotsUsingCallback1(xNew, zNew, &Game::collisionSlotCb2);
+				_currentObject = o_current;
+			}
+			o_ply->pitch = _autoUseYaw;
+			_autoUseSettleTicks = 4;
+			_autoUseTarget = 0;
+			return;
+		}
+	} else {
+		_autoUseStuckTicks = 0;
+	}
+	_autoUseLastX = xPly;
+	_autoUseLastZ = zPly;
+	++_autoUseTicks;
+	o_ply->pitch = getAngleFromPos(xTarget - xPly, zTarget - zPly) & 1023;
+	inp.dirMask |= kInputDirUp; // walk (shift + up) towards the trigger
+	inp.shiftKey = true;
+}
+
+// The mouse sets the aim yaw (camera, crosshair). The player faces the aim plus the
+// strafe offset (running diagonally with W/S + A/D). Changes the game makes to the
+// player yaw (scripts, alignment when using something) are carried into the aim.
+int Game::getAimYaw(const GameObject *o_ply) const {
+	return _aimYawValid ? _aimYaw : o_ply->pitch;
+}
+
+void Game::applyMouseLook() {
+	if (!isMouseLookActive()) {
+		_mouseLookDx = 0;
+		_mouseLookDy = 0;
+		_aimYawValid = false;
+		_strafeOffset = _strafeTarget = 0;
+		return;
+	}
+	// vertical: camera tilt only, clamped to about +/-60 degrees
+	const int deltaY = _mouseLookDy / 100;
+	if (deltaY != 0) {
+		_mouseLookDy -= deltaY * 100;
+		_mouseLookTilt -= deltaY;
+		if (_mouseLookTilt > kMouseLookTiltMax) {
+			_mouseLookTilt = kMouseLookTiltMax;
+		} else if (_mouseLookTilt < -kMouseLookTiltMax) {
+			_mouseLookTilt = -kMouseLookTiltMax;
+		}
+	}
+	const int delta = _mouseLookDx / 100;
+	_mouseLookDx -= delta * 100;
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply || (o_ply->flags[1] & 0x10000) == 0) {
+		_aimYawValid = false;
+		return;
+	}
+	if (!_aimYawValid || o_ply->objKey != _aimYawObjKey) {
+		_aimYaw = o_ply->pitch;
+		_aimYawObjKey = o_ply->objKey;
+		_strafeOffset = 0;
+		_aimYawValid = true;
+	} else if (o_ply->pitch != _lastPlayerPitch) {
+		int d = (o_ply->pitch - _lastPlayerPitch) & 1023;
+		if (d >= 512) {
+			d -= 1024;
+		}
+		// while the player runs or strafes with the keys, the game turns are it steering him
+		// along walls (updateGlobalPos +/-48, run scripts): the aim stays where the mouse
+		// put it. Other turns (aligning to use something) carry into the aim.
+		if (!_userMoving && ABS(d) != 48) {
+			_aimYaw = (_aimYaw + d) & 1023;
+		}
+	}
+	_aimYaw = (_aimYaw + delta) & 1023;
+	// the twist is only drawn: ease it per frame so the body turns smoothly
+	if (_twistDraw < _strafeTarget) {
+		_twistDraw = MIN(_twistDraw + 6, _strafeTarget);
+	} else if (_twistDraw > _strafeTarget) {
+		_twistDraw = MAX(_twistDraw - 6, _strafeTarget);
+	}
+	// gun out: turn the player so the shot meets the crosshair point (the camera is
+	// over the shoulder, its centre ray does not start at the gun)
+	const int convergence = isConradInShootingPos() ? _aimConvergence : 0;
+	o_ply->pitch = (_aimYaw + _strafeOffset + convergence) & 1023;
+	_lastPlayerPitch = o_ply->pitch;
+}
+
+// Remember where each object was drawn on this game tick (the scene is drawn before
+// the objects run): the render-only frames glide from there to the new positions.
+static void recordDrawnObject(GameObject *o, int tick) {
+	o->xPosWorldDrawn = o->xPosParent + o->xPos;
+	o->yPosWorldDrawn = o->yPosParent + o->yPos;
+	o->zPosWorldDrawn = o->zPosParent + o->zPos;
+	o->pitchDrawn = o->pitch;
+	o->drawnTick = tick;
+}
+
+void Game::recordDrawnObjects() {
+	for (int i = 0; i < _objectsDrawCount; ++i) {
+		recordDrawnObject(_objectsDrawList[i], _ticks + 1);
+	}
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (o_ply) {
+		recordDrawnObject(o_ply, _ticks + 1);
+	}
+}
+
+// Glide the objects drawn in a render-only frame. The drawn position of an object is
+// its anchor (xPosWorld, which may only move once per animation cycle) plus the
+// offset baked in the current animation frame, so the logical position (xPos) is what
+// moves on screen: draw the current frame shifted back by the part of the logical move
+// not done yet, t/256 of the way from the last tick. Long jumps (teleports) are not
+// glided. The game values are saved for restoreGlidedObjects.
+int Game::glideDrawnObjects(int t, GameObject **list, int *saved, int max) {
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	GameObject *candidates[kObjectsDrawListSize + 1];
+	int candidatesCount = 0;
+	for (int i = 0; i < _objectsDrawCount; ++i) {
+		candidates[candidatesCount++] = _objectsDrawList[i];
+	}
+	if (o_ply) {
+		candidates[candidatesCount++] = o_ply;
+	}
+	int count = 0;
+	for (int i = 0; i < candidatesCount && count < max; ++i) {
+		GameObject *o = candidates[i];
+		if (o->drawnTick != _ticks) { // recorded on the last tick, before ++_ticks
+			continue;
+		}
+		const int dx = o->xPosParent + o->xPos - o->xPosWorldDrawn;
+		const int dy = o->yPosParent + o->yPos - o->yPosWorldDrawn;
+		const int dz = o->zPosParent + o->zPos - o->zPosWorldDrawn;
+		if (ABS(dx) > (32 << kPosShift) || ABS(dz) > (32 << kPosShift) || ABS(dy) > (64 << kPosShift)) {
+			continue;
+		}
+		bool dup = false;
+		for (int j = 0; j < count && !dup; ++j) {
+			dup = (list[j] == o);
+		}
+		if (dup) {
+			continue;
+		}
+		list[count] = o;
+		saved[count * 4 + 0] = o->xPosWorld;
+		saved[count * 4 + 1] = o->yPosWorld;
+		saved[count * 4 + 2] = o->zPosWorld;
+		saved[count * 4 + 3] = o->pitch;
+		++count;
+		o->glideShiftX = (int)((int64_t)dx * t >> 8) - dx;
+		o->glideShiftY = (int)((int64_t)dy * t >> 8) - dy;
+		o->glideShiftZ = (int)((int64_t)dz * t >> 8) - dz;
+		o->xPosWorld += o->glideShiftX;
+		o->yPosWorld += o->glideShiftY;
+		o->zPosWorld += o->glideShiftZ;
+		if (o == o_ply) {
+			continue; // the player yaw follows the mouse
+		}
+		int da = (o->pitch - o->pitchDrawn) & 1023;
+		if (da >= 512) {
+			da -= 1024;
+		}
+		if (ABS(da) < 256) {
+			o->pitch = (o->pitchDrawn + da * t / 256) & 1023;
+		}
+	}
+	return count;
+}
+
+void Game::restoreGlidedObjects(GameObject **list, const int *saved, int count) {
+	for (int i = 0; i < count; ++i) {
+		GameObject *o = list[i];
+		o->xPosWorld = saved[i * 4 + 0];
+		o->yPosWorld = saved[i * 4 + 1];
+		o->zPosWorld = saved[i * 4 + 2];
+		o->pitch = saved[i * 4 + 3];
+		o->glideShiftX = o->glideShiftY = o->glideShiftZ = 0;
+	}
+}
+
+void Game::drawFps() {
+	if (_fpsDisplay <= 0) {
+		return;
+	}
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%d FPS", _fpsDisplay);
+	int w, h;
+	getStringRect(buf, kFontNameCart, &w, &h);
+	memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+	drawString(kScreenWidth - w - 3, 2, buf, kFontNameCart, 0);
+}
+
+// Centre of the vertices of the current animation frame of the object, in world units
+// relative to its anchor before the rotation (and the yaw it is drawn with)
+bool Game::getPoseCentre(GameObject *o, int *cx, int *cz, int *pitch) {
+	const int16_t key = _res.getChild(kResType_ANI, o->anim.currentAnimKey);
+	if (key == 0) {
+		return false;
+	}
+	const uint8_t *p_anifram = _res.getData(kResType_ANI, key, "ANIFRAM");
+	if (!p_anifram || p_anifram[2] != 9) {
+		return false;
+	}
+	const int16_t f3dKey = READ_LE_UINT16(p_anifram);
+	const uint8_t *p_form3d = _res.getData(kResType_F3D, f3dKey, "FORM3D");
+	const uint8_t *p_vertices = _res.getData(kResType_F3D, f3dKey, "F3DDATA");
+	if (!p_form3d || !p_vertices) {
+		return false;
+	}
+	const int count = READ_LE_UINT16(p_form3d + 18);
+	if (count <= 0) {
+		return false;
+	}
+	int sx = 0, sz = 0;
+	for (int i = 0; i < count; ++i) {
+		const Vertex v = READ_VERTEX32(p_vertices + i * 4);
+		sx += v.x;
+		sz += v.z;
+	}
+	// mesh vertices are 1/8 of a world unit (see Render::beginObjectDraw)
+	*cx = (sx << (kPosShift - 3)) / count;
+	*cz = (sz << (kPosShift - 3)) / count;
+	*pitch = (o->pitch + ((int8_t)p_anifram[3] * 16)) & 1023;
+	return true;
+}
+
+// Where the body of the player is drawn (anchor + centre of the animation frame): the
+// run animation moves the body away from the anchor, the camera follows the body
+void Game::getPlayerBodyPos(GameObject *o, int *x, int *z) {
+	int cx, cz, p;
+	if (!getPoseCentre(o, &cx, &cz, &p)) {
+		*x = o->xPosParent + o->xPos;
+		*z = o->zPosParent + o->zPos;
+		return;
+	}
+	const int cosy =  g_cos[p];
+	const int siny = -g_sin[p];
+	*x = o->xPosWorld + (int)(((int64_t)cosy * cx - (int64_t)siny * cz) >> 15);
+	*z = o->zPosWorld + (int)(((int64_t)siny * cx + (int64_t)cosy * cz) >> 15);
+}
+
+void Game::setPlayerBodyDrawPos(GameObject *o, int x, int z) {
+	_plyBodyDraw = true;
+	_plyBodyX = x;
+	_plyBodyZ = z;
+}
+
+// HUD for the render-only frames: same drawing as a game tick, without the state updates
+void Game::drawHud(bool update) {
+	_render->setupProjection(kProj2D);
+	_render->setIgnoreDepth(true);
+	if (!_params.touchMode) {
+		drawInfoPanel();
+	}
+	displayTarget(kScreenWidth / 2, kScreenHeight / 2, update);
+	if (isMouseLookActive()) {
+		const int mode = isConradInShootingPos() ? (_crossTarget ? 2 : 0) : (isAimingAtInteractiveObject() ? 1 : 0);
+		_render->drawCrosshair(kScreenWidth / 2, kScreenHeight / 2, mode);
+	}
+	drawFps();
+	for (int i = 0; i < kPlayerMessagesTableSize; ++i) {
+		GamePlayerMessage *msg = &_playerMessagesTable[i];
+		if (msg->desc.duration > 0 && msg->visible && msg->desc.data) {
+			memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+			drawString(msg->desc.xPos, msg->desc.yPos, (const char *)msg->desc.data, msg->desc.font, 0);
+		}
+	}
+}
+
+// Mouse look runs at the display rate: between two game ticks (50ms) the scene is
+// redrawn with the player's latest yaw and the camera tilt. Game logic does not run,
+// the camera is orbited around the player from its position on the last tick and all
+// the state touched by the drawing is restored afterwards.
+bool Game::drawInterFrame(int msSinceTick) {
+	if (!isMouseLookActive() || !_mouseLookCamValid || _changeLevel || _endGame || _viewportSize != 0) {
+		return false;
+	}
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply || !_plyPrevValid || _plyPrevKey != o_ply->objKey) {
+		return false;
+	}
+	applyMouseLook();
+	// The tick frame drew the player where the previous game tick left him (the scene
+	// is drawn before the objects run), the logic then moved him. Glide from there to
+	// the current position until the next tick, the camera follows the glide.
+	const int t = CLIP(msSinceTick * 256 / kTickDurationMs, 0, 256);
+	// the body centre glides from where it was drawn on the last tick to where the
+	// current animation frame puts it (no glide for long jumps)
+	int xBody, zBody;
+	getPlayerBodyPos(o_ply, &xBody, &zBody);
+	int xPivot = xBody, zPivot = zBody;
+	if (ABS(xBody - _plyBodyPrevX) < (32 << kPosShift) && ABS(zBody - _plyBodyPrevZ) < (32 << kPosShift)) {
+		xPivot = _plyBodyPrevX + (int)((int64_t)(xBody - _plyBodyPrevX) * t >> 8);
+		zPivot = _plyBodyPrevZ + (int)((int64_t)(zBody - _plyBodyPrevZ) * t >> 8);
+	}
+	const int xBodyTick = _plyBodyX, zBodyTick = _plyBodyZ;
+	setPlayerBodyDrawPos(o_ply, xPivot, zPivot);
+
+	_yRotObserver = (-getAimYaw(o_ply)) & 1023;
+	placeShoulderCamera(xPivot, zPivot);
+	updateObserverSinCos();
+	const int dz = (_zTransform * _mainCam.focal) << kPosShift;
+	_render->setCameraPos(_xPosObserver, _yPosObserver, _zPosObserver + dz, kPosShift);
+	_render->setCameraPitch(_yRotObserver);
+	_render->setCameraTilt(_mouseLookTilt);
+	_render->setCenteredProjection(true);
+
+	++_rayCastCounter;
+	redrawSceneGroundWalls();
+	// the objects seen glide too (the raycast above listed them), the player included
+	GameObject *glided[kObjectsDrawListSize + 1];
+	int glidedSaved[(kObjectsDrawListSize + 1) * 4];
+	const int glidedCount = glideDrawnObjects(t, glided, glidedSaved, kObjectsDrawListSize + 1);
+	addObjectsToScene();
+	drawInteractableMarkers();
+	restoreGlidedObjects(glided, glidedSaved, glidedCount); // back to the game positions
+	_plyBodyX = xBodyTick; // the next tick glides from what the tick frame drew
+	_plyBodyZ = zBodyTick;
+	if (_mouseLookInset) {
+		drawForcedViewInset();
+	}
+	clearObjectsDrawList();
+	restoreGameCamera(); // back to the camera of the last game tick
+	drawHud(false);
+	// the viewpoint (set while adding the objects) keeps the player's latest position
+	// and yaw, so the next tick places the camera from the yaw the player now has
+	return true;
 }
 
 bool Game::testInputKeyMask(int num, int dir, int button, int index) const {

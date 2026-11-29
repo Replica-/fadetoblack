@@ -39,8 +39,8 @@ Defaults can be changed using command line switches :
     --fullscreen                Fullscreen display (stretched)
     --fov=DEG                   Field of vision in degrees (75-130)
     --soundfont=FILE            SoundFont (.sf2) file for music
-    --texturefilter=FILTER      Texture filter (default 'linear')
-    --texturescaler=NAME        Texture scaler (default 'scale2x')
+    --texturefilter=FILTER      Texture filter: nearest|linear (default 'nearest')
+    --texturescaler=NAME        Texture scaler: point1x|point2x|scale2x|point3x|scale3x (default 'point1x')
     --mouse                     Enable mouse controls
     --no-fog                    Disable fog rendering
     --no-gouraud                Disable gouraud shading
@@ -48,10 +48,48 @@ Defaults can be changed using command line switches :
 
 ## Controls
 
-The game can be played using a joystick, a gamepad or the keyboard.
-Key mappings can be changed by editing the file 'controls.cfg'.
+The game can be played with keyboard and mouse (default), a joystick or a gamepad.
 
-In-game keys (default):
+Keyboard and mouse (default):
+
+```
+    Mouse          free look: left/right turns Conrad, up/down tilts the camera
+                   (over the shoulder third person camera, closer when aiming)
+    W              run forward
+    S              walk backward
+    C              duck
+    A / D          side step; with W or S: run diagonally (strafe) while
+                   keeping the aim
+    Shift          walk (or steps)
+    Space          jump
+    Left / right   gun holstered: draw the gun. Gun out: shoot at what the
+    click          crosshair points at (it turns red over an enemy).
+                   Left click on a marked thing you can use (door controls,
+                   locks, cupboards...: the crosshair turns yellow) walks
+                   Conrad to it and uses it. Left click also takes items
+                   from an opened cupboard
+    Q              holster / draw the gun
+    W (gun out)    creep forward step by step, the gun stays out
+    R              reload gun
+    E              action key of the original game (must stand on the spot)
+    Tab            change inventory category
+    I              inventory menu
+    U              use current item
+    1 .. 5         use item #
+    Escape         save/load menu (releases the mouse)
+    F5 / F9        save / load game state
+    Alt+Enter      toggle fullscreen
+    --mouse-sensitivity=NUM   change mouse speed (default 50)
+```
+
+Use `--classic-controls` for the original keyboard layout below. Key mappings
+for the classic layout can be changed by editing the file 'controls.cfg'.
+
+Headless testing: `--autotest=FILE` runs a script of inputs with a hidden
+window and no sound, saving screenshots to the save path. See the comment
+above `struct AutoTest` in `src/main.cpp` for the commands.
+
+Classic in-game keys (`--classic-controls`):
 
 ```
     Arrow Keys     move Conrad

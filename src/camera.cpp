@@ -290,7 +290,7 @@ void Game::updateSceneCameraPos() {
 		}
 		int _yRotObserver_dest = -_yRotViewpoint + _cameraDeltaRotY;
 		_yRotObserver_dest &= 1023;
-		if (_cameraDistInitDone) {
+		if (_cameraDistInitDone || isMouseLookActive()) { // mouse look: camera rigidly behind the player
 			_yRotObserver = _yRotObserver_dest;
 		} else {
 			deltaPitch = getAngleDiff(_yRotObserver_dest, _yRotObserver) / _cameraDeltaRotYTicks;
@@ -366,8 +366,10 @@ void Game::updateSceneCameraPos() {
 		_xPosObserver = _xPosViewpoint - fixedMul(camsiny, _cameraDist, 15);
 		_zPosObserver = _zPosViewpoint - fixedMul(camcosy, _cameraDist, 15);
 		_cameraDistInitDone = false;
-		_xPosObserver = (_xPosObserver + _xPosObserverPrev) / 2;
-		_zPosObserver = (_zPosObserver + _zPosObserverPrev) / 2;
+		if (!isMouseLookActive()) {
+			_xPosObserver = (_xPosObserver + _xPosObserverPrev) / 2;
+			_zPosObserver = (_zPosObserver + _zPosObserverPrev) / 2;
+		}
 	} else {
 		_cameraDistInitDone = true;
 		_xPosObserverPrev = _xPosObserver;
@@ -486,7 +488,7 @@ void Game::updateSceneCameraPos() {
 				if (_pitchObserverCamera == _yRotObserver) {
 					break;
 				}
-				deltaPitch = getAngleDiff(_yRotObserver, _pitchObserverCamera) / _cameraDeltaRotYTicks;
+				deltaPitch = getAngleDiff(_yRotObserver, _pitchObserverCamera) / (isMouseLookActive() ? 1 : _cameraDeltaRotYTicks);
 				if (ABS(deltaPitch) < 4) {
 					deltaPitch = 0;
 				}
@@ -543,10 +545,92 @@ void Game::updateSceneCameraPos() {
 			break;
 		}
 	}
+	// Mouse look: the main view always uses the over the shoulder camera. When the game
+	// forces a camera (fixed camera, or looking at another object), that view is kept in
+	// _gameCam and drawn as an inset, see drawForcedViewInset(). _gameCam is restored
+	// into the observer after drawing so the game logic still sees its own camera.
+	_mouseLookOverride = false;
+	_mouseLookInset = false;
+	if (isMouseLookActive() && !flag && _level != 6 && _level != 12) {
+		GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+		if (o_ply && (o_ply->flags[1] & 0x10000) != 0) {
+			_gameCam.x = _xPosObserver;
+			_gameCam.y = _yPosObserver;
+			_gameCam.z = _zPosObserver;
+			_gameCam.ry = _yRotObserver;
+			_gameCam.focal = _focalDistance;
+			_mouseLookInset = (_cameraState != 0 || o_cam != o_ply || _fixedViewpoint);
+			int xPly, zPly;
+			getPlayerBodyPos(o_ply, &xPly, &zPly);
+			setPlayerBodyDrawPos(o_ply, xPly, zPly);
+			_yRotObserver = (-getAimYaw(o_ply)) & 1023;
+			placeShoulderCamera(xPly, zPly);
+			_mainCam.x = _xPosObserver;
+			_mainCam.y = _yPosObserver;
+			_mainCam.z = _zPosObserver;
+			_mainCam.ry = _yRotObserver;
+			_mainCam.focal = _focalDistance;
+			_mainCamPivotX = xPly;
+			_mainCamPivotZ = zPly;
+			_mouseLookCamPitch = getAimYaw(o_ply); // reference for drawInterFrame
+			_mouseLookOverride = true;
+		}
+	}
+	_mouseLookCamValid = _mouseLookOverride;
+	_render->setCenteredProjection(_mouseLookOverride);
 	const int dx = 0;
 	const int dz = (_zTransform * _focalDistance) << kPosShift;
 	_render->setCameraPos(_xPosObserver + dx, _yPosObserver, _zPosObserver + dz, kPosShift);
 	_render->setCameraPitch(_yRotObserver & 1023);
+	_render->setCameraTilt(isMouseLookActive() ? _mouseLookTilt : 0);
+}
+
+void Game::restoreGameCamera() {
+	if (_mouseLookOverride) {
+		_xPosObserver = _gameCam.x;
+		_yPosObserver = _gameCam.y;
+		_zPosObserver = _gameCam.z;
+		_yRotObserver = _gameCam.ry;
+		_focalDistance = _gameCam.focal;
+		updateObserverSinCos();
+	}
+}
+
+// Draw the camera the game forced (fixed camera, cinematic object camera) as a small
+// view in the top right corner, the main view stays on the player.
+void Game::drawForcedViewInset() {
+	GameObject *mainDrawList[kObjectsDrawListSize];
+	const int mainDrawCount = _objectsDrawCount;
+	memcpy(mainDrawList, _objectsDrawList, mainDrawCount * sizeof(GameObject *));
+	_objectsDrawCount = 0;
+
+	_xPosObserver = _gameCam.x;
+	_yPosObserver = _gameCam.y;
+	_zPosObserver = _gameCam.z;
+	_yRotObserver = _gameCam.ry;
+	updateObserverSinCos();
+	const int dz = (_zTransform * _gameCam.focal) << kPosShift;
+	_render->setCameraPos(_xPosObserver, _yPosObserver, _zPosObserver + dz, kPosShift);
+	_render->setCameraPitch(_yRotObserver & 1023);
+	_render->setCameraTilt(0);
+	_render->setCenteredProjection(false);
+	_render->beginInset();
+	++_rayCastCounter;
+	redrawSceneGroundWalls();
+	addObjectsToScene();
+	_render->endInset();
+	_render->setCenteredProjection(true);
+
+	// objects seen by either view are in the draw list (clearObjectsDrawList resets them)
+	for (int i = 0; i < mainDrawCount; ++i) {
+		bool found = false;
+		for (int j = 0; j < _objectsDrawCount && !found; ++j) {
+			found = (_objectsDrawList[j] == mainDrawList[i]);
+		}
+		if (!found && _objectsDrawCount < kObjectsDrawListSize) {
+			_objectsDrawList[_objectsDrawCount++] = mainDrawList[i];
+		}
+	}
 }
 
 int Game::testCameraRay (int x, int z, int ry) {
@@ -691,4 +775,45 @@ int Game::getCameraAngle(int xRef, int zRef, int pitchRef, int *x, int *z, int *
 		++rightPitch;
 	} while (leftPitch <= 512);
 	return 0;
+}
+// Third person over the shoulder camera for the mouse look scheme: from the player,
+// step sideways to the shoulder, then back, stopping short of walls on both rays.
+void Game::placeShoulderCamera(int xPly, int zPly) {
+	const bool aiming = isConradInShootingPos();
+	// distances are true distances: the mouse look projection has the eye at the camera
+	const int kBack = aiming ? 16 : 24; // behind the player (a cell is 16 units), closer when aiming
+	const int kSide = 4;                // over the right shoulder
+	const int kHeight = -28;            // above the head (larger is higher)
+	const int kMargin = 6;              // keep away from walls
+	// object yaw convention: x += sin(a) * d, z += cos(a) * d
+	const int backYaw = (-_yRotObserver + 512) & 1023;
+	const int sideYaw = (backYaw - 256) & 1023; // to the right of the player
+	int side = updateCameraDist(xPly, zPly, sideYaw, (kSide + kMargin) << 15) - (kMargin << 15);
+	if (side < 0) {
+		side = 0;
+	}
+	// the wall rays work per map cell: ease the distances so the camera does not jump
+	// at cell boundaries (faster when a wall pulls it in)
+	if (_camSmoothValid) {
+		side = _camSide + (side - _camSide) / ((side < _camSide) ? 2 : 6);
+	}
+	_camSide = side;
+	const int xShoulder = xPly + fixedMul(g_sin[sideYaw], side, 15);
+	const int zShoulder = zPly + fixedMul(g_cos[sideYaw], side, 15);
+	int back = updateCameraDist(xShoulder, zShoulder, backYaw, (kBack + kMargin) << 15) - (kMargin << 15);
+	if (back < (2 << 15)) {
+		back = 2 << 15;
+	}
+	if (_camSmoothValid) {
+		back = _camBack + (back - _camBack) / ((back < _camBack) ? 2 : 6);
+	}
+	_camBack = back;
+	_camSmoothValid = true;
+	_xPosObserver = xShoulder + fixedMul(g_sin[backYaw], back, 15);
+	_zPosObserver = zShoulder + fixedMul(g_cos[backYaw], back, 15);
+	// a wall behind pushes the camera in: rise over the head instead of going through it
+	// (larger values are higher, about 16 units over the head when right behind it)
+	const int closer = kBack - (back >> 15);
+	_yPosObserver = (kHeight + (closer > 0 ? closer * 16 / kBack : 0)) << 15;
+	_focalDistance = 0;
 }

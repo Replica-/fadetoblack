@@ -85,6 +85,39 @@ void Game::clearGlobalData() {
 	memset(_inputButtonKey, 0, sizeof(_inputButtonKey));
 	_inputButtonMouse = _inputDirMouse = 0;
 	_inputKeyAction = _inputKeyUse = _inputKeyJump = false;
+	_mouseLookDx = _mouseLookDy = _mouseLookTilt = 0;
+	_mouseLookCamPitch = 0;
+	_mouseLookCamValid = false;
+	_mouseLookOverride = _mouseLookInset = false;
+	_autoUseTarget = 0;
+	_autoUseSettleTicks = 0;
+	_autoUseYaw = 0;
+	_aimYaw = _aimYawObjKey = _lastPlayerPitch = 0;
+	_aimYawValid = false;
+	_strafeOffset = _strafeTarget = 0;
+	_fpsDisplay = 0;
+	_crossTarget = 0;
+	_crossX = _crossZ = 0;
+	_fireOverrideTicks = 0;
+	_aimConvergence = 0;
+	_twistDraw = 0;
+	_forwardPrev = false;
+	_strafeDir = 0;
+	_plyMoving = false;
+	_plyMovingTicks = 0;
+	_userMoving = false;
+	_plyBodyDraw = false;
+	_plyBodyX = _plyBodyZ = _plyBodyPrevX = _plyBodyPrevZ = 0;
+	_plyPrevValid = false;
+	_plyPrevKey = _plyPrevWorldX = _plyPrevWorldY = _plyPrevWorldZ = _plyPrevPivotX = _plyPrevPivotZ = 0;
+	_camSmoothValid = false;
+	_camBack = _camSide = 0;
+	_autoUseTicks = _autoUseStuckTicks = _autoUseLastX = _autoUseLastZ = 0;
+	memset(&_gameCam, 0, sizeof(_gameCam));
+	memset(&_mainCam, 0, sizeof(_mainCam));
+	_mainCamPivotX = _mainCamPivotZ = 0;
+	_mouseLeftDown = _mouseLeftPressed = _mouseRightPressed = _mouseRightDown = false;
+	_mouseGunToggleTicks = 0;
 }
 
 void Game::clearLevelData() {
@@ -1152,6 +1185,13 @@ bool Game::displayPsxLevelLoadingScreen() {
 }
 
 void Game::initLevel(bool keepInventoryObjects) {
+	_autoUseTarget = 0;
+	_crossTarget = 0;
+	_fireOverrideTicks = 0;
+	_aimYawValid = false;
+	_strafeOffset = _strafeTarget = 0;
+	_plyPrevValid = false;
+	_camSmoothValid = false;
 	debug(kDebug_GAME, "Game::initLevel() level %d keepInventory %d", _level, keepInventoryObjects);
 
 	int32_t flag = -1;
@@ -2615,18 +2655,51 @@ void Game::doTick() {
 			break;
 		}
 	}
+	applyMouseLook();
 	updatePlayerObject();
 	redrawScene();
 	if (_changedObjectsCount != 0) {
 		updateChangedObjects();
 	}
 	addObjectsToScene();
+	drawInteractableMarkers();
+	if (_mouseLookInset) {
+		drawForcedViewInset();
+	}
+	restoreGameCamera(); // the game logic below uses the camera the game chose
+	recordDrawnObjects();
+	_plyBodyPrevX = _plyBodyX;
+	_plyBodyPrevZ = _plyBodyZ;
+	_plyBodyDraw = false;
+	{
+		// where the player was drawn this tick, drawInterFrame glides from here
+		GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+		_plyPrevValid = (o_ply != 0);
+		if (o_ply) {
+			_plyPrevKey = o_ply->objKey;
+			_plyPrevWorldX = o_ply->xPosWorld;
+			_plyPrevWorldY = o_ply->yPosWorld;
+			_plyPrevWorldZ = o_ply->zPosWorld;
+			_plyPrevPivotX = o_ply->xPosParent + o_ply->xPos;
+			_plyPrevPivotZ = o_ply->zPosParent + o_ply->zPos;
+		}
+	}
 	updateObjects();
 	++_ticks;
 	if ((_params.cheats & kCheatLifeCounter) != 0) {
 		_objectsPtrTable[kObjPtrConrad]->specialData[1][18] = _varsTable[kVarConradLife];
 	}
+	if (isMouseLookActive()) {
+		updateCrosshairTarget();
+		applyFireOverride();
+	}
+	GameObject *o_strafe = getObjectByKey(_varsTable[kVarPlayerObject]);
+	const int xStrafe = o_strafe ? o_strafe->xPosParent + o_strafe->xPos : 0;
+	const int zStrafe = o_strafe ? o_strafe->zPosParent + o_strafe->zPos : 0;
 	runObject(_objectsPtrTable[kObjPtrWorld]->o_child);
+	if (isMouseLookActive() && o_strafe) {
+		applyStrafePush(xStrafe, zStrafe);
+	}
 	if (_mainLoopCurrentMode == 1) {
 		GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
 		CellMap *cell = getCellMapShr19(o_ply->xPosParent + o_ply->xPos, o_ply->zPosParent + o_ply->zPos);
@@ -2854,6 +2927,21 @@ bool Game::addSceneObjectToList(int xPos, int yPos, int zPos, GameObject *o) {
 		so->x = xPos;
 		so->y = yPos;
 		so->z = zPos;
+		if (o->objKey == _varsTable[kVarPlayerObject] && isMouseLookActive()) {
+			if (_twistDraw != 0) {
+				so->pitch = (so->pitch + _twistDraw) & 1023; // strafing: body turned to the run direction
+			}
+			if (_plyBodyDraw) {
+				// place the mesh so that its body centre is where the camera follows it
+				int cx = 0, cz = 0, p;
+				if (getPoseCentre(o, &cx, &cz, &p)) {
+					const int cosy =  g_cos[so->pitch & 1023];
+					const int siny = -g_sin[so->pitch & 1023];
+					so->x = _plyBodyX - (int)(((int64_t)cosy * cx - (int64_t)siny * cz) >> 15);
+					so->z = _plyBodyZ - (int)(((int64_t)siny * cx + (int64_t)cosy * cz) >> 15);
+				}
+			}
+		}
 	} else {
 		assert(p_anifram[2] == 1);
 		initSprite(kResType_SPR, READ_LE_UINT16(p_anifram), &so->spr);
@@ -3346,6 +3434,17 @@ bool Game::redrawSceneGridCell(int x, int z, CellMap *cell) {
 				if (spr->data) {
 					const uint8_t *texData = _spriteCache.getData(spr->key, spr->data);
 					_render->drawPolygonTexture(quad, 4, 9, texData, spr->w, spr->h, spr->key);
+					if (_params.ceiling && cell->type != 1) {
+						// the original never shows the ceiling: mirror the ground texture
+						// at the top of the walls (y 0), darkened
+						for (int i = 0; i < 4; ++i) {
+							quad[i].y = 0;
+						}
+						_render->setTextureTint(110, 110, 120);
+						_render->drawPolygonTexture(quad, 4, 9, texData, spr->w, spr->h, spr->key);
+						_render->setTextureTint(255, 255, 255);
+						initVerticesGround(quad, x, z);
+					}
 				}
 			}
 		}
@@ -4165,6 +4264,11 @@ void Game::updateScreen() {
 		_snd.playSfx(_objectsPtrTable[kObjPtrWorld]->objKey, _res._sndKeysTable[1]);
 	}
 	displayTarget(kScreenWidth / 2, kScreenHeight / 2);
+	if (isMouseLookActive()) {
+		const int mode = isConradInShootingPos() ? (_crossTarget ? 2 : 0) : (isAimingAtInteractiveObject() ? 1 : 0);
+		_render->drawCrosshair(kScreenWidth / 2, kScreenHeight / 2, mode);
+	}
+	drawFps();
 	if (_mainLoopCurrentMode == 1) {
 		printGameMessages();
 	}
@@ -4644,14 +4748,16 @@ void Game::playDeathCutscene(int objKey) {
 	debug(kDebug_GAME, "Game::playDeathCutscene() queue playback num %d counter %d", _cut._numToPlay, _cut._numToPlayCounter);
 }
 
-void Game::displayTarget(int cx, int cy) {
+void Game::displayTarget(int cx, int cy, bool update) {
 	if (_varsTable[12] != 0 && _varsTable[13] > 0) {
 		GameObject *o = getObjectByKey(_varsTable[12]);
 		const int xPosTarget = o->xPosParent + o->xPos;
 		const int zPosTarget = o->zPosParent + o->zPos;
-		_objectsPtrTable[kObjPtrMusic] = o;
-		if (_snd._musicMode != 3) {
-			playMusic(3);
+		if (update) {
+			_objectsPtrTable[kObjPtrMusic] = o;
+			if (_snd._musicMode != 3) {
+				playMusic(3);
+			}
 		}
 		const int pitch = (-_yRotObserver) & 1023;
 		GameObject *objconrad = _objectsPtrTable[kObjPtrConrad];
@@ -4686,11 +4792,13 @@ void Game::displayTarget(int cx, int cy) {
 			if (p_spr1) {
 				_render->drawSprite(cx + tx - spr1_w / 2, cy + ty - spr1_h / 2, p_spr1, spr1_w, spr1_h, 0, _spritesTable[1]);
 			}
-			--_varsTable[13];
-			if (_varsTable[13] <= 0) {
-				_varsTable[12] = 0;
+			if (update) {
+				--_varsTable[13];
+				if (_varsTable[13] <= 0) {
+					_varsTable[12] = 0;
+				}
 			}
-		} else {
+		} else if (update) {
 			int32_t flag = -1;
 			op_clearTarget(1, &flag);
 		}

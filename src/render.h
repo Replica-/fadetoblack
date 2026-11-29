@@ -70,6 +70,8 @@ struct Render {
 
 	void setCameraPos(int x, int y, int z, int shift = 0);
 	void setCameraPitch(int a);
+	void setCameraTilt(int a);
+	void setCenteredProjection(bool centered); // mouse look camera
 
 	bool hasTexture(int16_t key);
 	void prepareTextureLut(const uint8_t *data, int w, int h, const uint8_t *clut, int16_t texKey);
@@ -81,6 +83,9 @@ struct Render {
 	void drawParticle(const Vertex *pos, int color);
 	void drawSprite(int x, int y, const uint8_t *texData, int texW, int texH, int primitive, int16_t texKey, uint8_t transparentScale = 255);
 	void drawRectangle(int x, int y, int w, int h, int color);
+	void drawCrosshair(int cx, int cy, int mode = 0); // 0 normal, 1 interact (yellow), 2 enemy (red)
+	void setTextureTint(int r, int g, int b); // colour multiplied with textured polygons
+	void drawMarker(bool highlight); // interactable indicator, inside beginObjectDraw()
 
 	void setIgnoreDepth(bool ignoreDepth);
 	void beginObjectDraw(int x, int y, int z, int ry, int shift = 0);
@@ -93,6 +98,8 @@ struct Render {
 	void setPaletteScale(bool greyScale, int rgbScale);
 	void setPalette(const uint8_t *pal, int offset, int count);
 	void clearScreen();
+	void beginInset();
+	void endInset();
 	void setupProjection(int mode);
 	void drawOverlay();
 	void resizeScreen(int w, int h, float *p, int fov);

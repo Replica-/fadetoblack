@@ -44,6 +44,13 @@ int getSquareDistance(int x1, int z1, int x2, int z2, int shift) {
 	return dx * dx + dz * dz;
 }
 
+// index into g_atan for the ratio num / den (|num| < |den|). The positions are
+// 15 bit fixed point: compute in 64 bit, num * 256 overflows for distant points
+static inline int atanIndex(int num, int den) {
+	const int64_t i = (int64_t)num * 256 / den;
+	return (i < 0) ? 0 : ((i > 255) ? 255 : (int)i);
+}
+
 int getAngleFromPos(int x, int z) {
 	if (0) { // use pre-computed table
 		const int angle = (int)(atan2(x, z) * 512 / M_PI);
@@ -53,7 +60,6 @@ int getAngleFromPos(int x, int z) {
 			return angle;
 		}
 	}
-	static const int kTangent = 256;
 
 	if (x == 0) {
 		if (z > 0) {
@@ -63,35 +69,35 @@ int getAngleFromPos(int x, int z) {
 		}
 	} else if (x > 0) {
 		if (z > x) {
-			return 1 + g_atan[x * kTangent / z];
+			return 1 + g_atan[atanIndex(x, z)];
 		} else if (z == x) {
 			return 128;
 		} else if (z > 0) {
-			return 256 - 1 - g_atan[z * kTangent / x];
+			return 256 - 1 - g_atan[atanIndex(z, x)];
 		} else if (z == 0) {
 			return 256;
 		} else if (z > -x) {
-			return 256 + 1 + g_atan[-z * kTangent / x];
+			return 256 + 1 + g_atan[atanIndex(-z, x)];
 		} else if (z == -x) {
 			return 384;
 		} else {
-			return 512 - 1 - g_atan[-x * kTangent/ z];
+			return 512 - 1 - g_atan[atanIndex(-x, z)];
 		}
 	} else {
 		if (z < x) {
-			return 512 + 1 + g_atan[x * kTangent/ z];
+			return 512 + 1 + g_atan[atanIndex(x, z)];
 		} else if (z == x) {
 			return 640;
 		} else if (z < 0) {
-			return 768 - 1 - g_atan[z * kTangent / x];
+			return 768 - 1 - g_atan[atanIndex(z, x)];
 		} else if (z == 0) {
 			return 768;
 		} else if (z < -x) {
-			return 768 + 1 + g_atan[-z * kTangent / x];
+			return 768 + 1 + g_atan[atanIndex(-z, x)];
 		} else if (z == -x) {
 			return 896;
 		} else {
-			return 1024 - 1 - g_atan[-x * kTangent / z];
+			return 1024 - 1 - g_atan[atanIndex(-x, z)];
 		}
 	}
 }

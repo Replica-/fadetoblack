@@ -1711,6 +1711,9 @@ int Game::op_setupTarget(int argc, int32_t *argv) {
 	z = _currentObject->zPos + _currentObject->zPosParent;
 	const int roomObj = getRoom(x, z);
 	const bool sameRoom = (roomObj == conradCellMap->room || roomObj == conradCellMap->room2);
+	if (_fireOverrideTicks > 0) {
+		return 0; // mouse look: the player's shot goes where the crosshair is, see applyFireOverride
+	}
 	if (_varsTable[12] == 0 && sameRoom && (_currentObject->specialData[1][24] + ticks1 - ticks2 <= _ticks)) {
 		_currentObject->specialData[1][25] = _ticks;
 		_varsTable[12] = _currentObject->objKey;

@@ -24,6 +24,11 @@ find_package(ZLIB REQUIRED)
 find_package(WildMidi REQUIRED)
 find_package(FluidSynth REQUIRED)
 
+# WildMidi's CMake package does not export its include directory.
+if(NOT WILDMIDI_INCLUDE_DIR)
+    find_path(WILDMIDI_INCLUDE_DIR wildmidi_lib.h)
+endif()
+
 target_include_directories(f2bgl PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${OPENGL_INCLUDE_DIR}
@@ -32,11 +37,33 @@ target_include_directories(f2bgl PUBLIC
     ${WILDMIDI_INCLUDE_DIR}
     ${FLUIDSYNTH_INCLUDE_DIR}
 )
+# Prefer imported targets (they carry include paths), falling back to plain
+# library names for distros whose packages don't ship CMake targets.
+if(TARGET SDL2::SDL2)
+    set(F2BGL_SDL2_LIB SDL2::SDL2)
+    # SDL2main supplies WinMain on Windows
+    if(WIN32 AND TARGET SDL2::SDL2main)
+        set(F2BGL_SDL2_LIB SDL2::SDL2main SDL2::SDL2)
+    endif()
+else()
+    set(F2BGL_SDL2_LIB SDL2)
+endif()
+if(TARGET OpenGL::GL)
+    set(F2BGL_OPENGL_LIB OpenGL::GL)
+else()
+    set(F2BGL_OPENGL_LIB OpenGL)
+endif()
+if(TARGET WildMidi::libwildmidi)
+    set(F2BGL_WILDMIDI_LIB WildMidi::libwildmidi)
+else()
+    set(F2BGL_WILDMIDI_LIB WildMidi)
+endif()
+
 target_link_libraries(f2bgl PRIVATE
-    SDL2
-    OpenGL
+    ${F2BGL_SDL2_LIB}
+    ${F2BGL_OPENGL_LIB}
     ZLIB::ZLIB
-    WildMidi
+    ${F2BGL_WILDMIDI_LIB}
     FluidSynth::libfluidsynth
 )
 

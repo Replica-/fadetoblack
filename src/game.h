@@ -266,6 +266,10 @@ struct GameObject {
 	int rayCastCounter;
 	int xPosWorld, yPosWorld, zPosWorld;
 	CollisionSlot *colSlot;
+	// mouse look: where the object was drawn on the last game tick (not saved)
+	int xPosWorldDrawn, yPosWorldDrawn, zPosWorldDrawn, pitchDrawn;
+	int drawnTick; // _ticks + 1 when recorded, 0 never
+	int glideShiftX, glideShiftY, glideShiftZ; // shift applied while drawing a render-only frame
 };
 
 struct CollisionSlot {
@@ -435,7 +439,7 @@ struct DrawNumber {
 struct Render;
 
 struct GameParams {
-	GameParams() : playDemo(false), levelNum(0), subtitles(false), sf2(0), mouseMode(false), touchMode(false), cheats(0) {}
+	GameParams() : playDemo(false), levelNum(0), subtitles(false), sf2(0), mouseMode(false), touchMode(false), cheats(0), mouseLook(true), ceiling(true), mouseLookSensitivity(50) {}
 	bool playDemo;
 	int levelNum;
 	bool subtitles;
@@ -443,6 +447,9 @@ struct GameParams {
 	bool mouseMode;
 	bool touchMode;
 	uint32_t cheats;
+	bool mouseLook;           // WASD + mouse aim control scheme
+	bool ceiling;             // draw a ceiling over the floor cells
+	int mouseLookSensitivity; // yaw units (1024 per turn) per 100 pixels of mouse motion
 };
 
 struct Game {
@@ -534,6 +541,27 @@ struct Game {
 	uint8_t _inputDirMouse;
 	bool _inputKeyAction, _inputKeyUse, _inputKeyJump;
 	int _demoInput;
+
+	// mouse look control scheme
+	int _mouseLookDx;          // accumulated horizontal mouse motion (pixels * sensitivity)
+	int _mouseLookDy;          // accumulated vertical mouse motion
+	int _mouseLookTilt;        // camera tilt, 1024 units per turn, positive looks up
+	int _mouseLookCamPitch;    // viewpoint yaw the camera was placed with on the last game tick
+	bool _mouseLookCamValid;
+	struct MouseLookCam {
+		int x, y, z, ry, focal;
+	};
+	MouseLookCam _gameCam;  // camera chosen by the game on the last tick
+	MouseLookCam _mainCam;  // over the shoulder camera drawn in the main view
+	int _mainCamPivotX, _mainCamPivotZ;
+	bool _mouseLookOverride; // main view uses _mainCam
+	bool _mouseLookInset;    // the game forced a camera, drawn as an inset
+	static const int kMouseLookTiltMax = 170;
+	bool _mouseLeftDown;       // fire
+	bool _mouseLeftPressed;    // edge: draws the gun when holstered
+	bool _mouseRightPressed;   // edge: draw the gun
+	bool _mouseRightDown;      // fire
+	int _mouseGunToggleTicks;  // remaining ticks to hold the gun-mode button
 
 	bool _updatePalette;
 	uint8_t _screenPalette[256 * 3];
@@ -741,7 +769,7 @@ struct Game {
 	void getCutsceneMessages(int num);
 	void playCutscene(int num);
 	void playDeathCutscene(int objKey);
-	void displayTarget(int cx, int cy);
+	void displayTarget(int cx, int cy, bool update = true);
 	int getShootPos(int16_t objKey, int *x, int *y, int *z);
 	void drawSprite(int x, int y, int sprKey);
 	bool updateCutscene(uint32_t ticks);
@@ -755,6 +783,9 @@ struct Game {
 	bool setCameraObject(GameObject *o, int16_t *cameraObjKey);
 	void fixCamera();
 	void updateSceneCameraPos();
+	void placeShoulderCamera(int xPly, int zPly);
+	void restoreGameCamera();
+	void drawForcedViewInset();
 	int testCameraPos(int viewpointx, int viewpointz, int viewpointry, int *retx, int *retz, CollisionSlot2 *slots2);
 	int testCameraRay(int x, int z, int ry);
 	int updateCameraDist(int x, int z, int ry, int maxDistance);
@@ -800,6 +831,67 @@ struct Game {
 	void updateInput();
 	void updateMouseInput();
 	void updateGameInput();
+	void updateMouseLookInput();
+	void applyMouseLook();
+	bool drawInterFrame(int msSinceTick);
+	void drawHud(bool update);
+	void drawFps();
+	int _fpsDisplay; // frames per second, 0 hides
+	struct Interactable {
+		GameObject *o; // 0 for a door cell
+		int x, z;      // world position
+		int dist;      // units from the player
+		int angle;     // relative to the player's aim, 1024 per turn
+	};
+	static const int kInteractablesMax = 32;
+	bool isAimingAtInteractiveObject(GameObject **found = 0);
+	bool hasLineOfSight(int x0, int z0, int x1, int z1) const;
+	int collectInteractables(Interactable *list, int max);
+	int getTargetedInteractable(const Interactable *list, int count) const;
+	void drawInteractableMarkers();
+	void recordDrawnObjects();
+	bool getPoseCentre(GameObject *o, int *cx, int *cz, int *pitch);
+	void getPlayerBodyPos(GameObject *o, int *x, int *z);
+	void setPlayerBodyDrawPos(GameObject *o, int x, int z);
+	bool _plyBodyDraw;      // draw the player so that its body centre is at _plyBodyX/Z
+	int _plyBodyX, _plyBodyZ;
+	int _plyBodyPrevX, _plyBodyPrevZ; // body centre drawn on the last tick
+	int glideDrawnObjects(int t, GameObject **list, int *saved, int max);
+	void restoreGlidedObjects(GameObject **list, const int *saved, int count);
+	void updateAutoUse();
+	GameObject *_autoUseTarget; // trigger the player walks to after a click
+	int _autoUseSettleTicks; // ticks standing still before pressing action
+	int _autoUseYaw;         // facing when pressing action
+	int _aimYaw;             // mouse look aim (camera, crosshair)
+	int _aimYawObjKey;
+	bool _aimYawValid;
+	int _lastPlayerPitch;    // player yaw written by applyMouseLook
+	int _strafeOffset, _strafeTarget; // player yaw relative to the aim when strafing (unused, 0)
+	int _strafeDir;          // -1 left, 1 right: sideways push after the game logic
+	bool _plyMoving;         // the game moved the player in the last ticks
+	int _plyMovingTicks;
+	bool _userMoving;        // W/S held (game turns do not move the aim)
+	void applyStrafePush(int xBefore, int zBefore);
+	// aiming with the crosshair
+	void updateCrosshairTarget();
+	void applyFireOverride();
+	GameObject *_crossTarget; // enemy under the crosshair (gun out), 0 none
+	int _crossX, _crossZ;     // point under the crosshair (enemy or wall)
+	int _fireOverrideTicks;   // the shot goes to _crossTarget (or straight) for these ticks
+	int _aimConvergence;      // player yaw correction so the gun points at the crosshair point
+	int _twistDraw;           // drawn yaw offset while strafing (body turned to the run direction)
+	bool _forwardPrev;        // W edge
+	int getAimYaw(const GameObject *o_ply) const;
+	static const int kTickDurationMs = 50; // main loop game tick
+	bool _plyPrevValid;      // player position drawn on the last tick
+	int _plyPrevKey;
+	int _plyPrevWorldX, _plyPrevWorldY, _plyPrevWorldZ, _plyPrevPivotX, _plyPrevPivotZ;
+	bool _camSmoothValid;    // eased shoulder camera distances
+	int _camBack, _camSide;
+	int _autoUseTicks, _autoUseStuckTicks, _autoUseLastX, _autoUseLastZ;
+	bool isMouseLookActive() const {
+		return _params.mouseLook && !_params.playDemo && _mainLoopCurrentMode == 1;
+	}
 	bool testInputKeyMask(int num, int dir, int button, int index) const;
 	bool testInputKeyMaskEq(int num, int dir, int button, int index) const;
 	bool testInputKeyMaskPrev(int num, int dir, int button, int index) const;

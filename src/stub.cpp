@@ -24,9 +24,12 @@ static const char *USAGE =
 	"  --fullscreen                Fullscreen display\n"
 	"  --fov=DEG                   Field of vision in degrees (75-130)\n"
 	"  --soundfont=FILE            SoundFont (.sf2) file for music\n"
-	"  --texturefilter=FILTER      Texture filter (default 'linear')\n"
-	"  --texturescaler=NAME        Texture scaler (default 'scale2x')\n"
-	"  --mouse                     Enable mouse controls\n"
+	"  --texturefilter=FILTER      Texture filter: nearest|linear (default 'nearest')\n"
+	"  --texturescaler=NAME        Texture scaler: point1x|point2x|scale2x|point3x|scale3x (default 'point1x')\n"
+	"  --mouse                     Enable mouse controls (on-screen icons)\n"
+	"  --classic-controls          Original keyboard controls (no WASD/mouse look)\n"
+	"  --no-ceiling                Do not draw ceilings\n"
+	"  --mouse-sensitivity=NUM     Mouse look sensitivity (default 50)\n"
 	"  --no-fog                    Disable fog rendering\n"
 	"  --no-gouraud                Disable gouraud shading\n"
 	"  --psxpath=PATH              Path to PSX data files\n"
@@ -113,6 +116,9 @@ struct GameStub_F2B : GameStub {
 		_fileLanguage(kFileLanguage_EN), _fileVoice(kFileLanguage_EN), _displayMode(kDisplayModeWindow) {
 		memset(&_params, 0, sizeof(_params));
 		_params.cheats = kCheatAutoReloadGun | kCheatActivateButtonToShoot | kCheatStepWithUpDownInShooting;
+		_params.mouseLook = true;
+		_params.ceiling = true;
+		_params.mouseLookSensitivity = 50;
 		_soundFont = 0;
 		memset(&_renderParams, 0, sizeof(_renderParams));
 		_renderParams.fog = true;
@@ -196,6 +202,9 @@ struct GameStub_F2B : GameStub {
 				{ "no-gouraud",    no_argument,       0, 18 },
 				{ "psxpath",       required_argument, 0, 19 },
 				{ "cheats",        required_argument, 0, 20 },
+				{ "classic-controls",  no_argument,       0, 21 },
+				{ "mouse-sensitivity", required_argument, 0, 22 },
+				{ "no-ceiling",        no_argument,       0, 23 },
 				// debug
 				{ "init-state",    required_argument, 0, 101 },
 				{ 0, 0, 0, 0 }
@@ -277,6 +286,18 @@ struct GameStub_F2B : GameStub {
 				break;
 			case 20:
 				_params.cheats = atoi(optarg);
+				break;
+			case 21:
+				_params.mouseLook = false;
+				break;
+			case 23:
+				_params.ceiling = false;
+				break;
+			case 22:
+				_params.mouseLookSensitivity = atoi(optarg);
+				if (_params.mouseLookSensitivity < 1) {
+					_params.mouseLookSensitivity = 1;
+				}
 				break;
 			case 101: {
 					static struct {
@@ -455,6 +476,12 @@ struct GameStub_F2B : GameStub {
 			_g->inp.pointers[pointer][0].down = down != 0;
 		}
 	}
+	virtual bool drawInterFrame(int msSinceTick) {
+		if (_state != kStateGame || _nextState != _state || _loadState || _saveState) {
+			return false;
+		}
+		return _g->drawInterFrame(msSinceTick);
+	}
 	virtual void doTick(unsigned int ticks) {
 		if (_nextState != _state) {
 			setState(_nextState);
@@ -580,6 +607,141 @@ struct GameStub_F2B : GameStub {
 	}
 	virtual bool shouldVibrate() {
 		return _g->_conradHit == 2;
+	}
+	virtual bool hasMouseLook() {
+		return _params.mouseLook;
+	}
+	virtual bool isMouseLookActive() {
+		return _state == kStateGame && _g->isMouseLookActive();
+	}
+	virtual void queueMouseLook(int dx, int dy) {
+		if (isMouseLookActive()) {
+			_g->_mouseLookDx += dx * _g->_params.mouseLookSensitivity;
+			_g->_mouseLookDy += dy * _g->_params.mouseLookSensitivity;
+		}
+	}
+	virtual void dumpState(FILE *fp) {
+		GameObject *o = _g->getObjectByKey(_g->_varsTable[kVarPlayerObject]);
+		fprintf(fp, "x %d z %d y %d anim %d ", o ? ((o->xPosParent + o->xPos) >> 11) : 0, o ? ((o->zPosParent + o->zPos) >> 11) : 0, o ? ((o->yPosParent + o->yPos) >> kPosShift) : 0, o ? o->anim.currentAnimKey : 0);
+		fprintf(fp, "world %d %d ", o ? o->xPosWorld >> 11 : 0, o ? o->zPosWorld >> 11 : 0);
+		if (_g->_crossTarget) {
+			fprintf(fp, "cross %d '%s' life %d ", _g->_crossTarget->objKey, _g->_crossTarget->name, _g->_crossTarget->specialData[1][18]);
+		} else {
+			fprintf(fp, "cross none ");
+		}
+		fprintf(fp, "target %d conv %d ", _g->_varsTable[12], _g->_aimConvergence);
+		if (_g->_varsTable[12] != 0) {
+			GameObject *t = _g->getObjectByKey(_g->_varsTable[12]);
+			if (t) {
+				fprintf(fp, "[tgt '%s' type 0x%x sub 0x%x flags 0x%x state %d frm %d,%d..%d,%d pos %d,%d] ", t->name, t->specialData[1][21], t->specialData[1][22], t->flags[1], t->state,
+					t->xFrm1 >> 11, t->zFrm1 >> 11, t->xFrm2 >> 11, t->zFrm2 >> 11, (t->xPosParent + t->xPos) >> 11, (t->zPosParent + t->zPos) >> 11);
+			}
+		}
+		for (int i = 0; o && i < _g->_sceneObjectsCount; ++i) {
+			const SceneObject *so = &_g->_sceneObjectsTable[i];
+			if (so->o == o) {
+				fprintf(fp, "bbox %d..%d %d..%d sopitch %d ", so->xmin, so->xmax, so->zmin, so->zmax, so->pitch);
+				break;
+			}
+		}
+		fprintf(fp, "aim %d strafe %d ", _g->_aimYawValid ? _g->_aimYaw : -1, _g->_strafeOffset);
+		fprintf(fp, "camstate %d inset %d viewkey %d tilt %d ", _g->_cameraState, _g->_mouseLookInset ? 1 : 0, _g->_cameraViewKey, _g->_mouseLookTilt);
+		fprintf(fp, "state %d level %d mouselook %d yaw %d gunpos %d (var9 %d) life %d ammo %d aimInteractive %d\n",
+			_state, _g->_level, isMouseLookActive() ? 1 : 0, o ? (o->pitch & 1023) : -1,
+			_g->isConradInShootingPos() ? 1 : 0, _g->_varsTable[9], _g->_varsTable[kVarConradLife],
+			_g->_objectsPtrTable[kObjPtrGun] ? _g->_objectsPtrTable[kObjPtrGun]->customData[0] : -1,
+			(_state == kStateGame && _g->isAimingAtInteractiveObject()) ? 1 : 0);
+		GameObject *hit = 0;
+		if (_state == kStateGame && _g->isAimingAtInteractiveObject(&hit)) {
+			if (hit) {
+				fprintf(fp, "  rect: trigger x %d..%d z %d..%d  player x %d..%d z %d..%d\n",
+					(hit->xPosParent + hit->xPos + hit->xFrm1) >> 11, (hit->xPosParent + hit->xPos + hit->xFrm2) >> 11,
+					(hit->zPosParent + hit->zPos + hit->zFrm1) >> 11, (hit->zPosParent + hit->zPos + hit->zFrm2) >> 11,
+					(o->xPosParent + o->xPos + o->xFrm1) >> 11, (o->xPosParent + o->xPos + o->xFrm2) >> 11,
+					(o->zPosParent + o->zPos + o->zFrm1) >> 11, (o->zPosParent + o->zPos + o->zFrm2) >> 11);
+				fprintf(fp, "  aim: object key %d name '%s' type 0x%x sub 0x%x flags1 0x%x parent '%s'\n", hit->objKey, hit->name, hit->specialData[1][21], hit->specialData[1][22], hit->flags[1], hit->o_parent ? hit->o_parent->name : "");
+			} else {
+				fprintf(fp, "  aim: door cell\n");
+			}
+		}
+		fflush(fp);
+	}
+	virtual void setFps(int fps) {
+		_g->_fpsDisplay = fps;
+	}
+	virtual void debugTeleport(int x, int z, int yaw) {
+		GameObject *o = _g->getObjectByKey(_g->_varsTable[kVarPlayerObject]);
+		if (o) {
+			o->xPos = (x << 11) - o->xPosParent;
+			o->zPos = (z << 11) - o->zPosParent;
+			o->pitch = yaw & 1023;
+			_g->resetCollisionSlot(o);
+			_g->_currentObject = o;
+			_g->setCollisionSlotsUsingCallback1(o->xPosParent + o->xPos, o->zPosParent + o->zPos, &Game::collisionSlotCb2);
+		}
+	}
+	virtual void dumpNearbyObjects(FILE *fp) {
+		GameObject *o_ply = _g->getObjectByKey(_g->_varsTable[kVarPlayerObject]);
+		if (!o_ply || _state != kStateGame) {
+			return;
+		}
+		const int cx = (o_ply->xPosParent + o_ply->xPos) >> 19;
+		const int cz = (o_ply->zPosParent + o_ply->zPos) >> 19;
+		// map around the player: '#' wall, 'D' door, '.' floor, '@' player, other types as digits
+		fprintf(fp, "  map (player cell %d,%d, x right, z down)\n", cx, cz);
+		for (int z = cz - 6; z <= cz + 6; ++z) {
+			fprintf(fp, "  %3d ", z);
+			for (int x = cx - 10; x <= cx + 10; ++x) {
+				char c = ' ';
+				if (x >= 0 && x < kMapSizeX && z >= 0 && z < kMapSizeZ) {
+					CellMap *cell = _g->getCellMap(x, z);
+					if (x == cx && z == cz) c = '@';
+					else if (cell->isDoor) c = 'D';
+					else if (cell->type == 0) c = '.';
+					else if (cell->type == 1) c = '#';
+					else if (cell->type == 20) c = 'w';
+					else c = 'a' + (cell->type % 26);
+				}
+				fputc(c, fp);
+			}
+			fputc('\n', fp);
+		}
+		for (int x = cx - 3; x <= cx + 3; ++x) {
+			for (int z = cz - 3; z <= cz + 3; ++z) {
+				if (x < 0 || x >= kMapSizeX || z < 0 || z >= kMapSizeZ) {
+					continue;
+				}
+				CellMap *cell = _g->getCellMap(x, z);
+				if (cell->isDoor) {
+					fprintf(fp, "  cell %d,%d door type %d\n", x - cx, z - cz, cell->type);
+				}
+				for (CollisionSlot *slot = cell->colSlot; slot; slot = slot->next) {
+					GameObject *o = slot->o;
+					fprintf(fp, "  box %d..%d %d..%d ", (o->xPosParent + o->xPos + o->xFrm1) >> 11, (o->xPosParent + o->xPos + o->xFrm2) >> 11,
+					(o->zPosParent + o->zPos + o->zFrm1) >> 11, (o->zPosParent + o->zPos + o->zFrm2) >> 11);
+				fprintf(fp, "  cell %d,%d obj %d '%s' parent '%s' type 0x%x sub 0x%x flags 0x%x/0x%x state %d sd8 0x%x sd23 %d script %d\n",
+						x - cx, z - cz, o->objKey, o->name ? o->name : "", (o->o_parent && o->o_parent->name) ? o->o_parent->name : "",
+						o->specialData[1][21], o->specialData[1][22], o->flags[0], o->flags[1], o->state, o->specialData[1][8], o->specialData[1][23], o->scriptKey);
+				}
+			}
+		}
+		fflush(fp);
+	}
+	virtual void queueMouseButton(int button, int down) {
+		switch (button) {
+		case 0:
+			if (down && !_g->_mouseLeftDown) {
+				_g->_mouseLeftPressed = true;
+			}
+			_g->_mouseLeftDown = down != 0;
+			break;
+		case 1:
+			if (down && !_g->_mouseRightDown) {
+				_g->_mouseRightPressed = true;
+			}
+			_g->_mouseRightDown = down != 0;
+			break;
+		}
 	}
 };
 

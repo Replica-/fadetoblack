@@ -1,0 +1,23 @@
+{
+    "version": "2.0.0",
+    "options": {
+        "env": { "PATH": "C:\\msys64\\ucrt64\\bin;${env:PATH}" }
+    },
+    "tasks": [
+        {
+            "label": "configure f2bgl",
+            "type": "shell",
+            "command": "cmake",
+            "args": ["-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_PREFIX_PATH=C:/development/deps/wildmidi", "."],
+            "problemMatcher": []
+        },
+        {
+            "label": "build f2bgl",
+            "type": "shell",
+            "command": "cmake",
+            "args": ["--build", "build"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        }
+    ]
+}

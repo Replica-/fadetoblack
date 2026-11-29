@@ -148,6 +148,8 @@ static void emitPoint3i(const Vertex *pos) {
 static TextureCache _textureCache;
 static Vertex3f _cameraPos;
 static GLfloat _cameraPitch;
+static GLfloat _cameraTilt; // mouse look up/down, degrees
+static bool _centeredProjection;
 struct timeval _frameTimeStamp;
 
 Render::Render(const RenderParams *params) {
@@ -223,6 +225,14 @@ void Render::setCameraPos(int x, int y, int z, int shift) {
 	_cameraPos.y = y / div;
 }
 
+void Render::setCenteredProjection(bool centered) {
+	_centeredProjection = centered;
+}
+
+void Render::setCameraTilt(int a) {
+	_cameraTilt = a * 360 / 1024.;
+}
+
 void Render::setCameraPitch(int ry) {
 	_cameraPitch = ry * 360 / 1024.;
 }
@@ -288,9 +298,17 @@ void Render::drawPolygonFlat(const Vertex *vertices, int verticesCount, int colo
 	}
 }
 
+static GLubyte _textureTint[3] = { 255, 255, 255 };
+
+void Render::setTextureTint(int r, int g, int b) {
+	_textureTint[0] = r;
+	_textureTint[1] = g;
+	_textureTint[2] = b;
+}
+
 void Render::drawPolygonTexture(const Vertex *vertices, int verticesCount, int primitive, const uint8_t *texData, int texW, int texH, int16_t texKey) {
 	assert(vertices && verticesCount >= 4);
-	glColor4ub(255, 255, 255, 255);
+	glColor4ub(_textureTint[0], _textureTint[1], _textureTint[2], 255);
 	glEnable(GL_TEXTURE_2D);
 	Texture *t = _textureCache.getCachedTexture(texKey, texData, texW, texH);
 	glBindTexture(GL_TEXTURE_2D, t->id);
@@ -459,6 +477,54 @@ void Render::drawRectangle(int x, int y, int w, int h, int color) {
 	emitQuad2i(x, y, w, h);
 }
 
+void Render::drawCrosshair(int cx, int cy, int mode) {
+	const bool highlight = (mode == 1);
+	static const int kGap = 2;
+	static const int kLen = 4;
+	// dark outline first, then the bright cross on top
+	for (int pass = 0; pass < 2; ++pass) {
+		const int o = (pass == 0) ? 1 : 0;
+		if (pass == 0) {
+			glColor4ub(0, 0, 0, 160);
+		} else {
+			if (mode == 2) {
+				glColor4ub(255, 70, 50, 240); // enemy under the crosshair
+			} else if (highlight) {
+				glColor4ub(255, 220, 60, 240); // left click will interact
+			} else {
+				glColor4ub(120, 255, 120, 230);
+			}
+		}
+		emitQuad2i(cx - kGap - kLen - o, cy - o, kLen + 2 * o, 1 + 2 * o); // left
+		emitQuad2i(cx + kGap + 1 - o, cy - o, kLen + 2 * o, 1 + 2 * o);    // right
+		emitQuad2i(cx - o, cy - kGap - kLen - o, 1 + 2 * o, kLen + 2 * o); // top
+		emitQuad2i(cx - o, cy + kGap + 1 - o, 1 + 2 * o, kLen + 2 * o);    // bottom
+	}
+}
+
+// Interactable indicator: a diamond facing the camera (call between beginObjectDraw
+// and endObjectDraw with the inverse camera yaw). Units are world units.
+void Render::drawMarker(bool highlight) {
+	const int s = highlight ? 4 : 3;
+	glDisable(GL_TEXTURE_2D);
+	for (int pass = 0; pass < 2; ++pass) {
+		const int r = (pass == 0) ? s + 1 : s;
+		if (pass == 0) {
+			glColor4ub(0, 0, 0, 170);
+		} else if (highlight) {
+			glColor4ub(255, 220, 60, 240);
+		} else {
+			glColor4ub(150, 200, 255, 170);
+		}
+		glBegin(GL_QUADS);
+		glVertex3f(0, -2 * r, 0);
+		glVertex3f(r, 0, 0);
+		glVertex3f(0, 2 * r, 0);
+		glVertex3f(-r, 0, 0);
+		glEnd();
+	}
+}
+
 void Render::copyToOverlay(int x, int y, int w, int h, const uint8_t *data, bool rgb, const uint8_t *pal) {
 	_overlay.x = x;
 	_overlay.y = y;
@@ -539,6 +605,32 @@ void Render::setPalette(const uint8_t *pal, int offset, int count) {
 		color += 3;
 	}
 	_textureCache.setPalette(_clut);
+}
+
+// Small view in the top right corner (forced game camera while mouse looking).
+// Scissoring keeps clearScreen() and the drawing inside the inset.
+static GLint _insetSavedViewport[4];
+
+void Render::beginInset() {
+	glGetIntegerv(GL_VIEWPORT, _insetSavedViewport);
+	const GLint *vp = _insetSavedViewport;
+	const int w = vp[2] * 30 / 100;
+	const int h = vp[3] * 30 / 100;
+	const int margin = vp[3] * 2 / 100;
+	const int border = (vp[3] >= 720) ? 3 : 2;
+	const int x = vp[0] + vp[2] - w - margin;
+	const int y = vp[1] + vp[3] - h - margin - vp[3] * 6 / 100; // GL origin is bottom left, below the fps
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(x - border, y - border, w + 2 * border, h + 2 * border);
+	glClearColor(.75, .75, .75, 1);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glScissor(x, y, w, h);
+	glViewport(x, y, w, h);
+}
+
+void Render::endInset() {
+	glDisable(GL_SCISSOR_TEST);
+	glViewport(_insetSavedViewport[0], _insetSavedViewport[1], _insetSavedViewport[2], _insetSavedViewport[3]);
 }
 
 void Render::clearScreen() {
@@ -622,14 +714,30 @@ void Render::setupProjection(int mode) {
 	case kProjGame:
 		glMatrixMode(GL_PROJECTION);
 		glLoadIdentity();
-		if (_fov != 0.) {
-			const float h = -tan(_fov * .5) * 7.5;
-			const float w = aspect * h / 2;
-			glFrustum(w, -w, h, 0, 1., 1024);
+		if (_centeredProjection) {
+			// mouse look: the view axis at the centre of the screen (crosshair) and the
+			// eye at the camera position, the original puts it at the top edge and 16
+			// units behind the camera
+			if (_fov != 0.) {
+				const float h = -tan(_fov * .5) * 7.5;
+				const float w = aspect * h / 2;
+				glFrustum(w / 16, -w / 16, h / 32, -h / 32, 1. / 16, 1024);
+			} else {
+				glFrustum(-.5 / 16, .5 / 16, -aspect / 64, aspect / 64, 1. / 16, 1024);
+			}
+			glRotatef(-_cameraTilt, 1., 0., 0.);
 		} else {
-			glFrustum(-.5, .5, -aspect / 2, 0., 1., 1024);
+			if (_fov != 0.) {
+				const float h = -tan(_fov * .5) * 7.5;
+				const float w = aspect * h / 2;
+				glFrustum(w, -w, h, 0, 1., 1024);
+			} else {
+				glFrustum(-.5, .5, -aspect / 2, 0., 1., 1024);
+			}
+			// tilt around the eye (positive looks up)
+			glRotatef(-_cameraTilt, 1., 0., 0.); // frustum and modelview are mirrored
+			glTranslatef(0., 0., -16.);
 		}
-		glTranslatef(0., 0., -16.);
 
 		glMatrixMode(GL_MODELVIEW);
 		glLoadIdentity();

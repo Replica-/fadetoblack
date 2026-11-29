@@ -60,8 +60,8 @@ TextureCache::TextureCache()
 	memset(_clut, 0, sizeof(_clut));
 	_texBuf = 0;
 	_npotTex = false;
-	_filter = GL_LINEAR;
-	_scaler = 2;
+	_filter = GL_NEAREST; // keep the original pixelated look by default
+	_scaler = 0; // point1x: no texture upscaling by default
 }
 
 TextureCache::~TextureCache() {
