@@ -30,6 +30,7 @@ static const char *USAGE =
 	"  --classic-controls          Original keyboard controls (no WASD/mouse look)\n"
 	"  --no-ceiling                Do not draw ceilings\n"
 	"  --no-minimap                Do not draw the minimap (mouse look)\n"
+	"  --max-fps=NUM               Frames drawn per second at most (default 60, 0 no limit)\n"
 	"  --mouse-sensitivity=NUM     Mouse look sensitivity (default 50)\n"
 	"  --no-fog                    Disable fog rendering\n"
 	"  --no-gouraud                Disable gouraud shading\n"

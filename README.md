@@ -136,6 +136,7 @@ Keyboard and mouse (default):
     Alt+Enter      toggle fullscreen
     --mouse-sensitivity=NUM   change mouse speed (default 50)
     --no-minimap              hide the minimap
+    --max-fps=NUM             frame rate cap (default 60, 0 for no limit)
 ```
 
 Use `--classic-controls` for the original keyboard layout below. Key mappings

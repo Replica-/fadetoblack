@@ -871,6 +871,7 @@ struct Game {
 	bool getPoseCentre(GameObject *o, int *cx, int *cz, int *pitch);
 	void getPlayerBodyPos(GameObject *o, int *x, int *z);
 	void setPlayerBodyDrawPos(GameObject *o, int x, int z);
+	bool _drawingInset;      // drawing the forced view inset (the original game look)
 	bool _camClipActive;     // mouse look camera behind a wall: cut away up to the plane
 	int _camClipX, _camClipZ, _camClipNx, _camClipNz;
 	int _camRayX, _camRayZ;  // start of the visibility rays (camera or clip plane)

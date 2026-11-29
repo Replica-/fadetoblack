@@ -97,6 +97,7 @@ void Game::clearGlobalData() {
 	_strafeOffset = _strafeTarget = 0;
 	_fpsDisplay = 0;
 	_interFrameT = -1;
+	_drawingInset = false;
 	_blendVertexPoolUsed = 0;
 	_camClipActive = false;
 	_camRayX = _camRayZ = 0;
@@ -3464,7 +3465,7 @@ bool Game::redrawSceneGridCell(int x, int z, CellMap *cell) {
 		int index = _sceneGroundMap[x][z];
 		// mouse look: walls get a floor and a ceiling cap (hidden by the walls, they show
 		// when the camera cut slices a wall: solid, not the outside of the map)
-		const bool wallCap = (cell->type == 1 && isMouseLookActive());
+		const bool wallCap = (cell->type == 1 && isMouseLookActive() && !_drawingInset);
 		if (wallCap && (index < 2 || index >= 512)) {
 			static const int kNeighbours[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
 			for (int i = 0; i < 4; ++i) {
@@ -3486,7 +3487,7 @@ bool Game::redrawSceneGridCell(int x, int z, CellMap *cell) {
 					const uint8_t *texData = _spriteCache.getData(spr->key, spr->data);
 					_render->suspendViewClip(true); // the camera cut never removes the floor and ceiling
 					_render->drawPolygonTexture(quad, 4, 9, texData, spr->w, spr->h, spr->key);
-					if (_params.ceiling && (cell->type != 1 || wallCap)) {
+					if (_params.ceiling && !_drawingInset && (cell->type != 1 || wallCap)) {
 						// the original never shows the ceiling: mirror the ground texture
 						// at the top of the walls (y 0), darkened
 						for (int i = 0; i < 4; ++i) {

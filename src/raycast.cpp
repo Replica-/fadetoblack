@@ -981,10 +981,15 @@ void Game::rayCastWall(int x, int z, bool shiftBack) {
 	for (int dx = -halfFan; dx < halfFan; dx += (dx < -kScreenWidth || dx >= kScreenWidth) ? 2 : 1) {
 		rayCast(0, kHalfWidth + dx, 0, kRayCastWall);
 	}
-	// The rays start one cell behind the camera (the original eye is 16 units behind it)
-	// and never draw the walls of their first cell. With the mouse look camera close to a
-	// wall that cell can be the wall right beside the camera: draw the cells around the
-	// camera itself (the depth test hides what is not visible).
+	// The rays never draw the walls of their first cell. With the mouse look main view
+	// (over the shoulder, or the tilted game camera of levels 6 and 12) close to a wall
+	// that cell can be the wall right beside the camera: draw the cells around the
+	// camera itself (the depth test hides what is not visible). Not for the game's
+	// cameras as the original shows them (classic controls, the forced view inset):
+	// some fixed cameras are placed against a wall and rely on it not being drawn.
+	if (!isMouseLookActive() || _drawingInset) {
+		return;
+	}
 	const int xCam = (x << 2) >> 22;
 	const int zCam = (z << 2) >> 22;
 	for (int cx = xCam - 1; cx <= xCam + 1; ++cx) {

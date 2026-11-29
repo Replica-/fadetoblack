@@ -204,6 +204,10 @@ void Game::updateSceneCameraPos() {
 	int input = getCurrentInput();
 
 	const bool flag = o_inp != 0 && o_inp->specialData[1][21] == 2 && o_inp->specialData[1][22] == 0x8000000;
+	// Mouse look: the game camera is the main view only where the over the shoulder
+	// camera is not used (see below), it then follows the mouse rigidly. Elsewhere it
+	// only shows in the inset (forced views) and moves as in the original game.
+	const bool rigidGameCam = isMouseLookActive() && (flag || _level == 6 || _level == 12);
 
 	if (_yRotObserverPrev != _yRotObserver) {
 		_yRotObserverPrev2 = _yRotObserverPrev;
@@ -290,7 +294,7 @@ void Game::updateSceneCameraPos() {
 		}
 		int _yRotObserver_dest = -_yRotViewpoint + _cameraDeltaRotY;
 		_yRotObserver_dest &= 1023;
-		if (_cameraDistInitDone || isMouseLookActive()) { // mouse look: camera rigidly behind the player
+		if (_cameraDistInitDone || rigidGameCam) {
 			_yRotObserver = _yRotObserver_dest;
 		} else {
 			deltaPitch = getAngleDiff(_yRotObserver_dest, _yRotObserver) / _cameraDeltaRotYTicks;
@@ -366,7 +370,7 @@ void Game::updateSceneCameraPos() {
 		_xPosObserver = _xPosViewpoint - fixedMul(camsiny, _cameraDist, 15);
 		_zPosObserver = _zPosViewpoint - fixedMul(camcosy, _cameraDist, 15);
 		_cameraDistInitDone = false;
-		if (!isMouseLookActive()) {
+		if (!rigidGameCam) {
 			_xPosObserver = (_xPosObserver + _xPosObserverPrev) / 2;
 			_zPosObserver = (_zPosObserver + _zPosObserverPrev) / 2;
 		}
@@ -488,7 +492,7 @@ void Game::updateSceneCameraPos() {
 				if (_pitchObserverCamera == _yRotObserver) {
 					break;
 				}
-				deltaPitch = getAngleDiff(_yRotObserver, _pitchObserverCamera) / (isMouseLookActive() ? 1 : _cameraDeltaRotYTicks);
+				deltaPitch = getAngleDiff(_yRotObserver, _pitchObserverCamera) / (rigidGameCam ? 1 : _cameraDeltaRotYTicks);
 				if (ABS(deltaPitch) < 4) {
 					deltaPitch = 0;
 				}
@@ -616,11 +620,13 @@ void Game::drawForcedViewInset() {
 	_render->setCenteredProjection(false);
 	const bool clipActive = _camClipActive;
 	_camClipActive = false; // the game camera: no cut away, rays from its own position
+	_drawingInset = true;   // drawn as in the original game: no ceiling (see redrawSceneGridCell)
 	_render->beginInset();
 	++_rayCastCounter;
 	redrawSceneGroundWalls();
 	addObjectsToScene();
 	_render->endInset();
+	_drawingInset = false;
 	_render->setCenteredProjection(true);
 	_camClipActive = clipActive;
 

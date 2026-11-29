@@ -529,6 +529,22 @@ int main(int argc, char *argv[]) {
 		return -1;
 	}
 	AutoTest autoTest;
+	// --max-fps=N: frames drawn per second at most (mouse look), 0 for no limit
+	int maxFps = 60;
+	for (int i = 1; i < argc; ++i) {
+		static const char *kMaxFps = "--max-fps=";
+		if (strncmp(argv[i], kMaxFps, strlen(kMaxFps)) == 0) {
+			maxFps = atoi(argv[i] + strlen(kMaxFps));
+			if (maxFps < 0) {
+				maxFps = 0;
+			}
+			for (int j = i; j < argc - 1; ++j) {
+				argv[j] = argv[j + 1];
+			}
+			--argc;
+			break;
+		}
+	}
 	for (int i = 1; i < argc; ++i) {
 		static const char *kAutoTest = "--autotest=";
 		if (strncmp(argv[i], kAutoTest, strlen(kAutoTest)) == 0) {
@@ -636,6 +652,11 @@ int main(int argc, char *argv[]) {
 	int fpsFrames = 0;
 	uint32_t fpsTicks = SDL_GetTicks();
 	static const int kMinFrameDuration = 4;
+	// frame rate cap: a frame (game tick or render only) at most every 1/maxFps second,
+	// measured with the performance counter (the ms ticks are too coarse for 60 fps)
+	const uint64_t perfFreq = SDL_GetPerformanceFrequency();
+	const uint64_t frameInterval = (maxFps > 0) ? perfFreq / maxFps : 0;
+	uint64_t nextFrameCount = 0;
 	while (1) {
 		const uint32_t frameTicks = SDL_GetTicks();
 		if (frameTicks - fpsTicks >= 1000) {
@@ -878,6 +899,9 @@ int main(int argc, char *argv[]) {
 			SDL_GL_SwapWindow(window);
 			++fpsFrames;
 			lastFrameTicks = SDL_GetTicks();
+			if (frameInterval != 0) {
+				nextFrameCount = SDL_GetPerformanceCounter() + frameInterval;
+			}
 			if (stub->shouldVibrate()) {
 				if (haptic) {
 					SDL_HapticRumbleInit(haptic);
@@ -898,14 +922,31 @@ int main(int argc, char *argv[]) {
 			if ((int)(lastFrameTicks - nextGameTick) > kTickDuration) {
 				nextGameTick = lastFrameTicks + kTickDuration; // too far behind, do not catch up
 			}
-		} else if (mouseLook && (int)(frameTicks - lastFrameTicks) >= kMinFrameDuration && stub->drawInterFrame(SDL_GetTicks() - lastTickTicks)) {
+		} else if (mouseLook && (int)(frameTicks - lastFrameTicks) >= kMinFrameDuration &&
+			(frameInterval == 0 || SDL_GetPerformanceCounter() >= nextFrameCount) &&
+			stub->drawInterFrame(SDL_GetTicks() - lastTickTicks)) {
 			stub->drawGL();
 			SDL_GL_SwapWindow(window); // paced by vsync
 			++fpsFrames;
 			lastFrameTicks = SDL_GetTicks();
 			++autoTest.interFrames;
+			if (frameInterval != 0) {
+				// keep the frames evenly spaced, without catching up after a stall
+				const uint64_t now = SDL_GetPerformanceCounter();
+				nextFrameCount += frameInterval;
+				if (nextFrameCount < now) {
+					nextFrameCount = now + frameInterval / 2;
+				}
+			}
 		} else {
-			const int wait = (int)(nextGameTick - SDL_GetTicks());
+			int wait = (int)(nextGameTick - SDL_GetTicks());
+			if (frameInterval != 0) {
+				const uint64_t now = SDL_GetPerformanceCounter();
+				const int frameWait = (nextFrameCount > now) ? (int)((nextFrameCount - now) * 1000 / perfFreq) : 0;
+				if (frameWait < wait) {
+					wait = frameWait;
+				}
+			}
 			SDL_Delay(wait < 1 ? 1 : (wait > 2 ? 2 : wait));
 		}
 	}
