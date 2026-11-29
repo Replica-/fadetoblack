@@ -45,10 +45,12 @@ engine (on by default, `--classic-controls` restores the original layout):
 - **Windows build**: builds with MSYS2 (UCRT64), F5/F9 quick save/load, and a
   headless `--autotest` mode for scripted tests.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): push a
-version tag (`git tag v1.1.0 && git push origin v1.1.0`) or run the Release
-workflow by hand from the Actions tab. It publishes a release with a Windows
-zip (`f2bgl.exe` and its DLLs) and the Linux packages from the CI workflow.
+GitHub Actions builds Windows (a zip with `f2bgl.exe` and its DLLs) and Linux
+(AppImage, Debian and Fedora packages) on every push to `main`
+(`.github/workflows/ci.yml`, the builds are attached to each run). To publish
+a release, push a version tag (`git tag v1.1.0 && git push origin v1.1.0`) or
+run the Release workflow by hand from the Actions tab
+(`.github/workflows/release.yml`).
 
 
 ## Running

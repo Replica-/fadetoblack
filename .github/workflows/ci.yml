@@ -108,3 +108,66 @@ jobs:
         with:
           name: f2bgl-${{ matrix.build.name }}
           path: build/dist/*.*
+
+  build-windows:
+    name: windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Clone Repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the version comes from the git tags
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            zip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-fluidsynth
+            mingw-w64-ucrt-x86_64-zlib
+
+      # WildMidi is not packaged by MSYS2
+      - name: Build WildMidi
+        run: |
+          git clone --depth 1 --branch wildmidi-0.4.6 https://github.com/Mindwerks/wildmidi.git deps-src/wildmidi
+          cmake -S deps-src/wildmidi -B deps-build/wildmidi -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DWANT_PLAYER=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/deps/wildmidi"
+          cmake --build deps-build/wildmidi
+          cmake --install deps-build/wildmidi
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$(pwd)"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/deps/wildmidi"
+          cmake --build build
+
+      - name: Package
+        run: |
+          mkdir -p pkg/f2bgl
+          cp build/f2bgl.exe pkg/f2bgl/
+          cp deps/wildmidi/bin/*.dll pkg/f2bgl/
+          # the MSYS2 DLLs the program loads
+          export PATH="$PWD/deps/wildmidi/bin:$PATH"
+          ldd build/f2bgl.exe | awk '/\/ucrt64\// { print $3 }' | sort -u | xargs -I{} cp {} pkg/f2bgl/
+          # SDL2 is sdl2-compat on MSYS2: it loads SDL3 at run time (not listed by ldd)
+          if [ -f /ucrt64/bin/SDL3.dll ]; then cp /ucrt64/bin/SDL3.dll pkg/f2bgl/; fi
+          cp README.md LICENSE pkg/f2bgl/
+          ls pkg/f2bgl
+          cd pkg && zip -r ../f2bgl-windows-x64.zip f2bgl
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: f2bgl-windows
+          path: f2bgl-windows-x64.zip
