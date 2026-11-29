@@ -9,6 +9,29 @@
 #include <string.h>
 #include <version.h>
 #include "stub.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+// Windows: the program is built as a windowed application (no console). With
+// nowhere to print (started from Explorer, a shortcut...), the output goes to
+// f2bgl.log in the current directory. When the output is redirected (a pipe or
+// a file, the headless tests), it stays there.
+static void setupLogFile() {
+#ifdef _WIN32
+	HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (h != 0 && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN) {
+		return;
+	}
+	if (freopen("f2bgl.log", "w", stdout)) {
+		setvbuf(stdout, 0, _IONBF, 0); // keep the lines up to a crash
+		if (freopen("f2bgl.log", "a", stderr)) {
+			setvbuf(stderr, 0, _IONBF, 0);
+		}
+	}
+#endif
+}
 
 const char *g_caption = "Fade2Black/OpenGL";
 
@@ -499,6 +522,7 @@ static void toggleFullscreen(SDL_Window *window, GameStub *stub) {
 }
 
 int main(int argc, char *argv[]) {
+	setupLogFile();
 	printf("f2bgl version %s (%s %s)\n", FULL_VERSION, __DATE__, __TIME__);
 	GameStub *stub = GameStub_create();
 	if (!stub) {

@@ -17,6 +17,10 @@ get_version_from_git()
 
 FILE(GLOB F2BGL_SOURCES src/*.cpp)
 add_executable(f2bgl ${F2BGL_SOURCES})
+# Windows: a windowed application, no console (the output goes to f2bgl.log)
+if(WIN32)
+    set_target_properties(f2bgl PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 find_package(SDL2 REQUIRED)
 find_package(OpenGL REQUIRED)

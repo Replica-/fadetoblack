@@ -71,6 +71,10 @@ directory. The expected directory structure is :
 	VOICE/       - not present with demo version
 ```
 
+On Windows the game opens no console window: its messages go to `f2bgl.log`
+in the current directory (the folder of `f2bgl.exe` when started from
+Explorer).
+
 Defaults can be changed using command line switches :
 
 ```
