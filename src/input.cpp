@@ -5,6 +5,10 @@
 
 #include "game.h"
 #include "trigo.h"
+#include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 void Game::updateInput() {
 	int currentInput = getCurrentInput();
@@ -375,15 +379,56 @@ static bool isHostileObjectType(int type) {
 	return false;
 }
 
-// Interactables for the mouse look scheme: doors and the game's action triggers
-// (invisible 'contact' objects with flags 0xe0 and a script: door switches, locks,
-// cupboards...). Furniture has no script and is not listed.
-static bool isActionTrigger(const GameObject *o) {
-	if ((o->flags[1] & 0xe0) != 0xe0 || o->scriptKey == 0) {
+// Interactables for the mouse look scheme: the objects the action key would reach right
+// now. The action key sends message 50 to the objects overlapping the player (see
+// sendMessage), an object takes it if the message list of its current script state
+// has it: door controls, locks, cupboards, switches, terminals, teleporters... (and it
+// changes with the state, a used switch may not take it any more).
+static const int kMessageAction = 50;
+
+bool Game::isInteractableObject(const GameObject *o, const GameObject *o_ply) {
+	if (o == o_ply || o->scriptKey == 0 || !o->scriptStateData) {
 		return false;
 	}
-	// controllers of hostile objects (morph guns...) use the same flags
-	return !(o->o_parent && isHostileObjectType(o->o_parent->specialData[1][21]));
+	const int type = o->specialData[1][21];
+	if (type == 2 || isHostileObjectType(type)) {
+		return false;
+	}
+	// controllers of hostile objects (morph guns...)
+	if (o->o_parent && isHostileObjectType(o->o_parent->specialData[1][21])) {
+		return false;
+	}
+	if ((o->specialData[1][8] & o_ply->specialData[1][8]) == 0) {
+		return false; // sendMessage skips it
+	}
+	const int count = o->scriptStateData[3];
+	const int num = o->scriptStateData[2];
+	if (count == 0) {
+		// takes every message: action triggers ('contact' objects, chests...), except the
+		// ones on door cells: those doors open as the player walks in, no prompt
+		if ((o->flags[1] & 0xe0) != 0xe0) {
+			return false;
+		}
+		const int ox = o->xPosParent + o->xPos, oz = o->zPosParent + o->zPos;
+		for (int x = (ox + o->xFrm1) >> 19; x <= (ox + o->xFrm2) >> 19; ++x) {
+			for (int z = (oz + o->zFrm1) >> 19; z <= (oz + o->zFrm2) >> 19; ++z) {
+				if (x >= 0 && x < kMapSizeX && z >= 0 && z < kMapSizeZ && _sceneCellMap[x][z].isDoor) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+	if (num >= _res._msgOffsetsTableCount) {
+		return false;
+	}
+	const uint8_t *msgList = _res.getMsgData(num);
+	for (int i = 0; i < count; ++i) {
+		if (msgList[i] == kMessageAction) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // true if no solid wall cell lies between the two points
@@ -428,7 +473,7 @@ int Game::collectInteractables(Interactable *list, int max) {
 			CellMap *cell = &_sceneCellMap[x][z];
 			for (CollisionSlot *slot = cell->colSlot; slot; slot = slot->next) {
 				GameObject *o = slot->o;
-				if (!o || !isActionTrigger(o)) {
+				if (!o || !isInteractableObject(o, o_ply)) {
 					continue;
 				}
 				bool dup = false;
@@ -479,7 +524,7 @@ bool Game::isAimingAtInteractiveObject(GameObject **found) {
 }
 
 int Game::getTargetedInteractable(const Interactable *list, int count) const {
-	static const int kReach = 40;    // units, a cell is 16 (the player walks there)
+	static const int kReach = kInteractReach;
 	static const int kMaxAngle = 90; // ~32 degrees either side of the crosshair
 	int best = -1;
 	for (int i = 0; i < count; ++i) {
@@ -492,8 +537,11 @@ int Game::getTargetedInteractable(const Interactable *list, int count) const {
 	return best;
 }
 
-// marker above each nearby interactable, the targeted one is highlighted
+// E key prompt on each interactable near the player, the one E uses is highlighted.
+// The screen positions are taken here (game projection of the view just drawn), the
+// prompts are drawn with the HUD (drawInteractPrompts).
 void Game::drawInteractableMarkers() {
+	_promptsCount = 0;
 	if (!isMouseLookActive() || isConradInShootingPos()) {
 		return;
 	}
@@ -501,15 +549,182 @@ void Game::drawInteractableMarkers() {
 	const int count = collectInteractables(list, kInteractablesMax);
 	const int best = getTargetedInteractable(list, count);
 	_render->setupProjection(kProjGame);
-	_render->setIgnoreDepth(true);
-	static int frame = 0;
-	++frame;
-	for (int i = 0; i < count; ++i) {
-		const int bob = (g_sin[(frame * 8 + i * 128) & 1023] * 2) >> 15;
-		_render->beginObjectDraw(list[i].x, (kGroundY - 26 + bob) << kPosShift, list[i].z, _yInvRotObserver, kPosShift);
-		_render->drawMarker(i == best);
-		_render->endObjectDraw();
+	static const float kPos = 1.f / (1 << kPosShift);
+	for (int i = 0; i < count && _promptsCount < kInteractablesMax; ++i) {
+		if (list[i].dist > kInteractReach) {
+			continue; // only the ones near the player
+		}
+		float u, v;
+		if (_render->projectToOverlay(list[i].x * kPos, kGroundY - 30, list[i].z * kPos, &u, &v)) {
+			_prompts[_promptsCount].u = u;
+			_prompts[_promptsCount].v = v;
+			_prompts[_promptsCount].highlight = (i == best);
+			++_promptsCount;
+		}
 	}
+}
+
+void Game::drawInteractPrompts() {
+	if (!isMouseLookActive()) {
+		return;
+	}
+	for (int i = 0; i < _promptsCount; ++i) {
+		_render->drawKeyPrompt(_prompts[i].u, _prompts[i].v, _prompts[i].highlight);
+	}
+}
+
+// Minimap (mouse look): the cells seen from near the player are remembered for the
+// level, the map shows their walls in green, turned with the aim (forward is up).
+void Game::updateMapSeen() {
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply) {
+		return;
+	}
+	static const int kRadius = 7; // cells
+	const int x0 = o_ply->xPosParent + o_ply->xPos;
+	const int z0 = o_ply->zPosParent + o_ply->zPos;
+	const int cx = x0 >> (4 + kPosShift);
+	const int cz = z0 >> (4 + kPosShift);
+	for (int x = cx - kRadius; x <= cx + kRadius; ++x) {
+		for (int z = cz - kRadius; z <= cz + kRadius; ++z) {
+			if (x < 0 || x >= kMapSizeX || z < 0 || z >= kMapSizeZ || _mapSeen[x][z]) {
+				continue;
+			}
+			if ((x - cx) * (x - cx) + (z - cz) * (z - cz) > kRadius * kRadius) {
+				continue;
+			}
+			const int xc = ((x << 4) + 8) << kPosShift;
+			const int zc = ((z << 4) + 8) << kPosShift;
+			if (hasLineOfSight(x0, z0, xc, zc)) {
+				_mapSeen[x][z] = true;
+			}
+		}
+	}
+}
+
+// Liang-Barsky clip of a segment to a rectangle
+static bool clipSegment(float &x0, float &y0, float &x1, float &y1, float xmin, float ymin, float xmax, float ymax) {
+	float t0 = 0, t1 = 1;
+	const float dx = x1 - x0, dy = y1 - y0;
+	const float p[4] = { -dx, dx, -dy, dy };
+	const float q[4] = { x0 - xmin, xmax - x0, y0 - ymin, ymax - y0 };
+	for (int i = 0; i < 4; ++i) {
+		if (p[i] == 0) {
+			if (q[i] < 0) {
+				return false;
+			}
+		} else {
+			const float t = q[i] / p[i];
+			if (p[i] < 0) {
+				if (t > t1) return false;
+				if (t > t0) t0 = t;
+			} else {
+				if (t < t0) return false;
+				if (t < t1) t1 = t;
+			}
+		}
+	}
+	const float nx0 = x0 + t0 * dx, ny0 = y0 + t0 * dy;
+	x1 = x0 + t1 * dx;
+	y1 = y0 + t1 * dy;
+	x0 = nx0;
+	y0 = ny0;
+	return true;
+}
+
+struct MinimapEdge {
+	float ax, az, bx, bz;
+	bool door;
+};
+
+static void addEdge(MinimapEdge *edges, int &count, float ax, float az, float bx, float bz, bool door = false) {
+	MinimapEdge *e = &edges[count++];
+	e->ax = ax; e->az = az; e->bx = bx; e->bz = bz;
+	e->door = door;
+}
+
+void Game::drawMinimap() {
+	if (!isMouseLookActive() || !_params.minimap) {
+		return;
+	}
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply) {
+		return;
+	}
+	static const float kSize = 64;   // overlay units (the screen is 320x200)
+	static const float kCell = 3.5f; // overlay units per map cell
+	const float ratio = _render->getOverlayUnitRatio(); // keep the map square on screen
+	const float kSizeV = kSize * ratio;
+	const float x0 = (float)kScreenWidth - kSize - 4, y0 = (float)kScreenHeight - kSizeV - 4 * ratio;
+	const float x1 = x0 + kSize, y1 = y0 + kSizeV;
+	const float cu = x0 + kSize / 2, cv = y0 + kSizeV / 2;
+	_render->drawRect2D(x0, y0, kSize, kSizeV, 0, 16, 0, 120);
+	// map cell coordinates to the map square: forward (aim) up, right to the right
+	static const float kAngle = 2 * M_PI / 1024;
+	const float a = getAimYaw(o_ply) * kAngle;
+	const float fx = sinf(a), fz = cosf(a);                       // forward
+	const float rx = sinf(a + M_PI / 2), rz = cosf(a + M_PI / 2); // right
+	const float px = (o_ply->xPosParent + o_ply->xPos) / (float)(16 << kPosShift);
+	const float pz = (o_ply->zPosParent + o_ply->zPos) / (float)(16 << kPosShift);
+	const int range = (int)(kSize / kCell * 0.75f) + 1;
+	const int pcx = (int)px, pcz = (int)pz;
+	for (int x = pcx - range; x <= pcx + range; ++x) {
+		for (int z = pcz - range; z <= pcz + range; ++z) {
+			if (x < 0 || x >= kMapSizeX || z < 0 || z >= kMapSizeZ || !_mapSeen[x][z]) {
+				continue;
+			}
+			const CellMap *cell = &_sceneCellMap[x][z];
+			if (cell->type == 1) {
+				continue;
+			}
+			MinimapEdge edges[6];
+			int edgesCount = 0;
+			// walls around the open cell
+			if (x == 0 || _sceneCellMap[x - 1][z].type == 1) addEdge(edges, edgesCount, x, z, x, z + 1);
+			if (x == kMapSizeX - 1 || _sceneCellMap[x + 1][z].type == 1) addEdge(edges, edgesCount, x + 1, z, x + 1, z + 1);
+			if (z == 0 || _sceneCellMap[x][z - 1].type == 1) addEdge(edges, edgesCount, x, z, x + 1, z);
+			if (z == kMapSizeZ - 1 || _sceneCellMap[x][z + 1].type == 1) addEdge(edges, edgesCount, x, z + 1, x + 1, z + 1);
+			// thin walls, grids and doors inside the cell
+			switch (cell->type) {
+			case 3:
+				addEdge(edges, edgesCount, x, z, x + 1, z);
+				break;
+			case 10:
+				addEdge(edges, edgesCount, x + 1, z, x + 1, z + 1);
+				break;
+			case 11:
+				addEdge(edges, edgesCount, x, z + .5f, x + 1, z + .5f);
+				break;
+			case 4: case 5: case 16: case 17:
+				addEdge(edges, edgesCount, x + .8f, z, x + .8f, z + 1, true);
+				break;
+			case 6: case 7: case 18: case 19:
+				addEdge(edges, edgesCount, x, z + .5f, x + 1, z + .5f, true);
+				break;
+			}
+			for (int i = 0; i < edgesCount; ++i) {
+				const float ax = edges[i].ax - px, az = edges[i].az - pz;
+				const float bx = edges[i].bx - px, bz = edges[i].bz - pz;
+				float u0 = cu + (ax * rx + az * rz) * kCell, v0 = cv - (ax * fx + az * fz) * kCell * ratio;
+				float u1 = cu + (bx * rx + bz * rz) * kCell, v1 = cv - (bx * fx + bz * fz) * kCell * ratio;
+				if (clipSegment(u0, v0, u1, v1, x0 + 1, y0 + ratio, x1 - 1, y1 - ratio)) {
+					if (edges[i].door) {
+						_render->drawLine2D(u0, v0, u1, v1, 255, 210, 80, 220);
+					} else {
+						_render->drawLine2D(u0, v0, u1, v1, 70, 255, 100, 230);
+					}
+				}
+			}
+		}
+	}
+	// the player: arrow pointing up (the aim)
+	_render->drawTriangle2D(cu, cv - 3.5f * ratio, cu - 2.5f, cv + 2.5f * ratio, cu, cv + ratio, 255, 255, 255, 240);
+	_render->drawTriangle2D(cu, cv - 3.5f * ratio, cu, cv + ratio, cu + 2.5f, cv + 2.5f * ratio, 255, 255, 255, 240);
+	// frame
+	_render->drawLine2D(x0, y0, x1, y0, 40, 160, 60, 200);
+	_render->drawLine2D(x1, y0, x1, y1, 40, 160, 60, 200);
+	_render->drawLine2D(x1, y1, x0, y1, 40, 160, 60, 200);
+	_render->drawLine2D(x0, y1, x0, y0, 40, 160, 60, 200);
 }
 
 // Translate the mouse look scheme into the original game inputs for this tick:
@@ -557,33 +772,22 @@ void Game::updateMouseLookInput() {
 		inp.footStepKey = (_ticks & 1) == 0;
 	}
 	_forwardPrev = forward;
-	if (_mouseLeftPressed) {
-		_mouseLeftPressed = false;
-		GameObject *target = 0;
-		if (aiming) {
-			// fire, below
-		} else if (!isAimingAtInteractiveObject(&target) || !target) {
-			if (_mouseGunToggleTicks == 0) {
-				_mouseGunToggleTicks = 2; // draw the gun
-			}
-		} else {
-			_autoUseTarget = target;
-			_autoUseTicks = 0;
-			_autoUseStuckTicks = 0;
-			// face this way when using it: the triggers expect the player to face the object
-			GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
-			const int dx = target->xPosParent + target->xPos + (target->xFrm1 + target->xFrm2) / 2 - (o_ply->xPosParent + o_ply->xPos);
-			const int dz = target->zPosParent + target->zPos + (target->zFrm1 + target->zFrm2) / 2 - (o_ply->zPosParent + o_ply->zPos);
-			_autoUseYaw = getAngleFromPos(dx, dz) & 1023;
-		}
+	// the mouse buttons only fire (gun out), Q draws and holsters the gun. E on a marked
+	// thing walks the player to it and uses it, otherwise E is the action key of the game.
+	_mouseLeftPressed = _mouseRightPressed = false;
+	GameObject *target = 0;
+	if (inp.spaceKey && !aiming && isAimingAtInteractiveObject(&target) && target) {
+		inp.spaceKey = false; // pressed by updateAutoUse once there
+		_autoUseTarget = target;
+		_autoUseTicks = 0;
+		_autoUseStuckTicks = 0;
+		// face this way when using it: the triggers expect the player to face the object
+		GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+		const int dx = target->xPosParent + target->xPos + (target->xFrm1 + target->xFrm2) / 2 - (o_ply->xPosParent + o_ply->xPos);
+		const int dz = target->zPosParent + target->zPos + (target->zFrm1 + target->zFrm2) / 2 - (o_ply->zPosParent + o_ply->zPos);
+		_autoUseYaw = getAngleFromPos(dx, dz) & 1023;
 	}
 	updateAutoUse();
-	if (_mouseRightPressed) {
-		_mouseRightPressed = false;
-		if (!aiming && _mouseGunToggleTicks == 0) {
-			_mouseGunToggleTicks = 2; // draw the gun
-		}
-	}
 	if ((_mouseLeftDown || _mouseRightDown) && aiming) {
 		inp.ctrlKey = true; // fire
 		_fireOverrideTicks = 8;
@@ -625,6 +829,9 @@ void Game::updateCrosshairTarget() {
 	for (int d = 4; d <= kRange; d += kStep) {
 		const int x = _mainCam.x + sinA * d;
 		const int z = _mainCam.z + cosA * d;
+		if (isBehindCameraClip(x, z)) {
+			continue; // the camera is behind a wall: the ray starts at the cut
+		}
 		const int cx = x >> (4 + kPosShift);
 		const int cz = z >> (4 + kPosShift);
 		if (cx < 0 || cx >= kMapSizeX || cz < 0 || cz >= kMapSizeZ) {
@@ -949,7 +1156,9 @@ int Game::glideDrawnObjects(int t, GameObject **list, int *saved, int max) {
 			da -= 1024;
 		}
 		if (ABS(da) < 256) {
-			o->pitch = (o->pitchDrawn + da * t / 256) & 1023;
+			const int pitch = o->pitchDrawn + da * t / 256;
+			o->glideShiftPitch = pitch - o->pitch;
+			o->pitch = pitch & 1023;
 		}
 	}
 	return count;
@@ -963,7 +1172,103 @@ void Game::restoreGlidedObjects(GameObject **list, const int *saved, int count) 
 		o->zPosWorld = saved[i * 4 + 2];
 		o->pitch = saved[i * 4 + 3];
 		o->glideShiftX = o->glideShiftY = o->glideShiftZ = 0;
+		o->glideShiftPitch = 0;
 	}
+}
+
+// Rotation of the mesh drawing (Render::beginObjectDraw: glRotatef around y)
+static void rotateMeshPoint(float a, float x, float z, float *rx, float *rz) {
+	const float c = cosf(a), s = sinf(a);
+	*rx =  x * c + z * s;
+	*rz = -x * s + z * c;
+}
+
+// Render-only frames: the animations are meshes per frame, switched on the game ticks
+// (20 per second). Blend the pose drawn on the last tick with the current frame, t/256
+// of the way. Only frames of the same model (same polygons, same vertex count) blend.
+// Objects blend in world space (the move from the anchor jumps of the animations is
+// smooth too). The player blends around his body centre in his current yaw: the camera
+// follows that centre and the yaw follows the mouse, the pose must not lag behind.
+void Game::blendSceneObjectPose(SceneObject *so, GameObject *o, int frameYaw, int polyKey) {
+	++_blendStatMeshes;
+	if (o->blendTick != _ticks || o->blendPolyKey != polyKey) {
+		return;
+	}
+	const uint8_t *p_form3d = _res.getData(kResType_F3D, o->blendF3dKey, "FORM3D");
+	const uint8_t *p_vertices = _res.getData(kResType_F3D, o->blendF3dKey, "F3DDATA");
+	const int count = so->verticesCount;
+	if (!p_form3d || !p_vertices || READ_LE_UINT16(p_form3d + 18) != count || count <= 0) {
+		return;
+	}
+	if (_blendVertexPoolUsed + count > kBlendVertexPoolSize) {
+		return;
+	}
+	static const float kAngle = 2 * M_PI / 1024;
+	static const float kPos = 1.f / (1 << kPosShift);
+	const float t = _interFrameT / 256.f;
+	Vertex *dst = &_blendVertexPool[_blendVertexPoolUsed];
+	if (o->objKey == _varsTable[kVarPlayerObject]) {
+		// pose only, in the frame of the current mesh: the previous frame turned by the
+		// difference of the frame yaw offsets, both centred on their body centre
+		const float a = (o->blendFrameYaw - frameYaw) * kAngle;
+		float cxA = 0, czA = 0, cxB = 0, czB = 0;
+		for (int i = 0; i < count; ++i) {
+			const Vertex vA = READ_VERTEX32(p_vertices + i * 4);
+			const Vertex vB = READ_VERTEX32(so->verticesData + i * 4);
+			float x, z;
+			rotateMeshPoint(a, vA.x, vA.z, &x, &z);
+			cxA += x; czA += z;
+			cxB += vB.x; czB += vB.z;
+		}
+		cxA /= count; czA /= count; cxB /= count; czB /= count;
+		for (int i = 0; i < count; ++i) {
+			const Vertex vA = READ_VERTEX32(p_vertices + i * 4);
+			const Vertex vB = READ_VERTEX32(so->verticesData + i * 4);
+			float x, z;
+			rotateMeshPoint(a, vA.x, vA.z, &x, &z);
+			x -= cxA; z -= czA;
+			dst[i] = vB;
+			dst[i].x = (int)lrintf(cxB + (x + (vB.x - cxB - x) * t));
+			dst[i].z = (int)lrintf(czB + (z + (vB.z - czB - z) * t));
+			dst[i].y = (int)lrintf(vA.y + (vB.y - vA.y) * t);
+		}
+	} else {
+		// world positions of the two poses (mesh units: x, z 1/8, y 1/2 of a unit)
+		const int glideX = (o->flags[1] & 0x100) ? 0 : o->glideShiftX;
+		const int glideY = (o->flags[1] & 0x100) ? 0 : o->glideShiftY;
+		const int glideZ = (o->flags[1] & 0x100) ? 0 : o->glideShiftZ;
+		const float xA = o->blendX * kPos, yA = o->blendY * kPos, zA = o->blendZ * kPos;
+		const float xB = (so->x - glideX) * kPos, yB = (so->y - glideY) * kPos, zB = (so->z - glideZ) * kPos;
+		if (fabsf(xB - xA) > 32 || fabsf(zB - zA) > 32 || fabsf(yB - yA) > 64) {
+			return; // teleport
+		}
+		const float aA = o->blendPitch * kAngle;
+		const float aB = (so->pitch - o->glideShiftPitch) * kAngle;
+		const float aD = so->pitch * kAngle; // drawn with
+		const float xD = so->x * kPos, yD = so->y * kPos, zD = so->z * kPos;
+		for (int i = 0; i < count; ++i) {
+			const Vertex vA = READ_VERTEX32(p_vertices + i * 4);
+			const Vertex vB = READ_VERTEX32(so->verticesData + i * 4);
+			float wxA, wzA, wxB, wzB;
+			rotateMeshPoint(aA, vA.x / 8.f, vA.z / 8.f, &wxA, &wzA);
+			rotateMeshPoint(aB, vB.x / 8.f, vB.z / 8.f, &wxB, &wzB);
+			wxA += xA; wzA += zA;
+			wxB += xB; wzB += zB;
+			const float wx = wxA + (wxB - wxA) * t;
+			const float wz = wzA + (wzB - wzA) * t;
+			const float wyA = yA + vA.y / 2.f, wyB = yB + vB.y / 2.f;
+			const float wy = wyA + (wyB - wyA) * t;
+			float lx, lz;
+			rotateMeshPoint(-aD, wx - xD, wz - zD, &lx, &lz);
+			dst[i] = vB;
+			dst[i].x = (int)lrintf(lx * 8);
+			dst[i].z = (int)lrintf(lz * 8);
+			dst[i].y = (int)lrintf((wy - yD) * 2);
+		}
+	}
+	so->blendVertices = dst;
+	_blendVertexPoolUsed += count;
+	++_blendStatBlended;
 }
 
 void Game::drawFps() {
@@ -1045,6 +1350,8 @@ void Game::drawHud(bool update) {
 		const int mode = isConradInShootingPos() ? (_crossTarget ? 2 : 0) : (isAimingAtInteractiveObject() ? 1 : 0);
 		_render->drawCrosshair(kScreenWidth / 2, kScreenHeight / 2, mode);
 	}
+	drawInteractPrompts();
+	drawMinimap(); // over the prompts
 	drawFps();
 	for (int i = 0; i < kPlayerMessagesTableSize; ++i) {
 		GamePlayerMessage *msg = &_playerMessagesTable[i];
@@ -1099,14 +1406,17 @@ bool Game::drawInterFrame(int msSinceTick) {
 	GameObject *glided[kObjectsDrawListSize + 1];
 	int glidedSaved[(kObjectsDrawListSize + 1) * 4];
 	const int glidedCount = glideDrawnObjects(t, glided, glidedSaved, kObjectsDrawListSize + 1);
+	_interFrameT = t;
+	_blendStatBlended = _blendStatMeshes = 0;
 	addObjectsToScene();
 	drawInteractableMarkers();
-	restoreGlidedObjects(glided, glidedSaved, glidedCount); // back to the game positions
-	_plyBodyX = xBodyTick; // the next tick glides from what the tick frame drew
-	_plyBodyZ = zBodyTick;
 	if (_mouseLookInset) {
 		drawForcedViewInset();
 	}
+	_interFrameT = -1;
+	restoreGlidedObjects(glided, glidedSaved, glidedCount); // back to the game positions
+	_plyBodyX = xBodyTick; // the next tick glides from what the tick frame drew
+	_plyBodyZ = zBodyTick;
 	clearObjectsDrawList();
 	restoreGameCamera(); // back to the camera of the last game tick
 	drawHud(false);

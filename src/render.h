@@ -72,7 +72,10 @@ struct Render {
 	void setCameraPitch(int a);
 	void setCameraTilt(int a);
 	void setCenteredProjection(bool centered); // mouse look camera
-	float getViewFanTangent() const; // horizontal half width (tangent) the view covers on the map, tilt included
+	float getViewFanTangent() const;
+	bool isCenteredProjection() const;
+	void setViewClip(bool on, float x, float z, float nx, float nz); // world units, keeps the side the normal points to
+	void suspendViewClip(bool suspend); // floors and ceilings are not cut // horizontal half width (tangent) the view covers on the map, tilt included
 
 	bool hasTexture(int16_t key);
 	void prepareTextureLut(const uint8_t *data, int w, int h, const uint8_t *clut, int16_t texKey);
@@ -87,6 +90,13 @@ struct Render {
 	void drawCrosshair(int cx, int cy, int mode = 0); // 0 normal, 1 interact (yellow), 2 enemy (red)
 	void setTextureTint(int r, int g, int b); // colour multiplied with textured polygons
 	void drawMarker(bool highlight); // interactable indicator, inside beginObjectDraw()
+	// mouse look HUD: world point (game projection set) to 2D overlay coordinates
+	bool projectToOverlay(float x, float y, float z, float *u, float *v) const;
+	void drawLine2D(float x0, float y0, float x1, float y1, int r, int g, int b, int a);
+	void drawRect2D(float x, float y, float w, float h, int r, int g, int b, int a);
+	void drawTriangle2D(float x0, float y0, float x1, float y1, float x2, float y2, int r, int g, int b, int a);
+	void drawKeyPrompt(float u, float v, bool highlight); // 'E' key cap centred on u,v
+	float getOverlayUnitRatio() const; // overlay y units per x unit for the same pixels
 
 	void setIgnoreDepth(bool ignoreDepth);
 	void beginObjectDraw(int x, int y, int z, int ry, int shift = 0);

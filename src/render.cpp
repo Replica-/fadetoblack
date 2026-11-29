@@ -150,6 +150,9 @@ static Vertex3f _cameraPos;
 static GLfloat _cameraPitch;
 static GLfloat _cameraTilt; // mouse look up/down, degrees
 static bool _centeredProjection;
+static bool _viewClip;
+static bool _viewClipEnabled; // set up by setupProjection(kProjGame)
+static GLdouble _viewClipPlane[4];
 struct timeval _frameTimeStamp;
 
 Render::Render(const RenderParams *params) {
@@ -227,6 +230,30 @@ void Render::setCameraPos(int x, int y, int z, int shift) {
 
 void Render::setCenteredProjection(bool centered) {
 	_centeredProjection = centered;
+}
+
+void Render::suspendViewClip(bool suspend) {
+#ifndef USE_GLES
+	if (_viewClipEnabled) {
+		if (suspend) {
+			glDisable(GL_CLIP_PLANE0);
+		} else {
+			glEnable(GL_CLIP_PLANE0);
+		}
+	}
+#endif
+}
+
+bool Render::isCenteredProjection() const {
+	return _centeredProjection;
+}
+
+void Render::setViewClip(bool on, float x, float z, float nx, float nz) {
+	_viewClip = on;
+	_viewClipPlane[0] = nx;
+	_viewClipPlane[1] = 0;
+	_viewClipPlane[2] = nz;
+	_viewClipPlane[3] = -(nx * x + nz * z);
 }
 
 // The walls raycast works on the map plane: it needs the horizontal half angle covered by
@@ -548,6 +575,91 @@ void Render::drawMarker(bool highlight) {
 	}
 }
 
+bool Render::projectToOverlay(float x, float y, float z, float *u, float *v) const {
+	GLfloat mv[16], pr[16];
+	glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+	glGetFloatv(GL_PROJECTION_MATRIX, pr);
+	float e[4], c[4];
+	for (int i = 0; i < 4; ++i) {
+		e[i] = mv[i] * x + mv[4 + i] * y + mv[8 + i] * z + mv[12 + i];
+	}
+	for (int i = 0; i < 4; ++i) {
+		c[i] = pr[i] * e[0] + pr[4 + i] * e[1] + pr[8 + i] * e[2] + pr[12 + i] * e[3];
+	}
+	if (c[3] <= 0.001f) {
+		return false; // behind the camera
+	}
+	const float nx = c[0] / c[3];
+	const float ny = c[1] / c[3];
+	if (nx < -1.2f || nx > 1.2f || ny < -1.2f || ny > 1.2f) {
+		return false;
+	}
+	// inverse of the kProj2D mapping (the overlay spans 2 / _aspectRatio of the width)
+	*u = (nx / _aspectRatio + 1) * kOverlayWidth / 2;
+	*v = (1 - ny) * kOverlayHeight / 2;
+	return true;
+}
+
+void Render::drawLine2D(float x0, float y0, float x1, float y1, int r, int g, int b, int a) {
+	glDisable(GL_TEXTURE_2D);
+	glLineWidth(_h >= 600 ? 2.f : 1.f); // about a third of an overlay unit
+	glColor4ub(r, g, b, a);
+	glBegin(GL_LINES);
+	glVertex2f(x0, y0);
+	glVertex2f(x1, y1);
+	glEnd();
+}
+
+void Render::drawTriangle2D(float x0, float y0, float x1, float y1, float x2, float y2, int r, int g, int b, int a) {
+	glDisable(GL_TEXTURE_2D);
+	glColor4ub(r, g, b, a);
+	glBegin(GL_TRIANGLES);
+	glVertex2f(x0, y0);
+	glVertex2f(x1, y1);
+	glVertex2f(x2, y2);
+	glEnd();
+}
+
+void Render::drawRect2D(float x, float y, float w, float h, int r, int g, int b, int a) {
+	glDisable(GL_TEXTURE_2D);
+	glColor4ub(r, g, b, a);
+	glBegin(GL_QUADS);
+	glVertex2f(x, y);
+	glVertex2f(x + w, y);
+	glVertex2f(x + w, y + h);
+	glVertex2f(x, y + h);
+	glEnd();
+}
+
+// the 2D overlay is 320x200 over the window (x over 2 / _aspectRatio of the ortho width,
+// see kProj2D): its units are not square on screen
+float Render::getOverlayUnitRatio() const {
+	if (_w <= 0 || _h <= 0) {
+		return 1.f;
+	}
+	const float xPixels = _w * _aspectRatio / kOverlayWidth;
+	const float yPixels = (float)_h / kOverlayHeight;
+	return xPixels / yPixels;
+}
+
+// 'E' key cap: dark box, light border, the letter drawn with lines
+void Render::drawKeyPrompt(float u, float v, bool highlight) {
+	const float s = highlight ? 8.f : 7.f; // half width
+	const float t = s * getOverlayUnitRatio(); // half height, square on screen
+	drawRect2D(u - s - .5f, v - t - .5f, 2 * s + 1, 2 * t + 1, 0, 0, 0, 160);
+	const int r = highlight ? 255 : 200, g = 220, b = highlight ? 60 : 200;
+	const int a = highlight ? 240 : 190;
+	drawLine2D(u - s, v - t, u + s, v - t, r, g, b, a);
+	drawLine2D(u + s, v - t, u + s, v + t, r, g, b, a);
+	drawLine2D(u + s, v + t, u - s, v + t, r, g, b, a);
+	drawLine2D(u - s, v + t, u - s, v - t, r, g, b, a);
+	const float lx = u - s * .4f, rx = u + s * .45f, ty = v - t * .55f, by = v + t * .55f;
+	drawLine2D(lx, ty, lx, by, r, g, b, a);
+	drawLine2D(lx, ty, rx, ty, r, g, b, a);
+	drawLine2D(lx, v, rx - s * .15f, v, r, g, b, a);
+	drawLine2D(lx, by, rx, by, r, g, b, a);
+}
+
 void Render::copyToOverlay(int x, int y, int w, int h, const uint8_t *data, bool rgb, const uint8_t *pal) {
 	_overlay.x = x;
 	_overlay.y = y;
@@ -676,6 +788,10 @@ void Render::clearScreen() {
 void Render::setupProjection(int mode) {
 	const GLfloat aspect = 1.5 * _aspectRatio;
 
+#ifndef USE_GLES
+	glDisable(GL_CLIP_PLANE0); // see kProjGame
+	_viewClipEnabled = false;
+#endif
 	switch (mode) {
 	case kProj2D:
 		glMatrixMode(GL_PROJECTION);
@@ -772,6 +888,17 @@ void Render::setupProjection(int mode) {
 		glScalef(1., -.5, -1.);
 		glRotatef(_cameraPitch, 0., 1., 0.);
 		glTranslatef(-_cameraPos.x, _cameraPos.y, -_cameraPos.z);
+#ifndef USE_GLES
+		// mouse look camera behind a wall: cut away what is between it and the wall
+		// (the plane is given in world coordinates, the current modelview)
+		_viewClipEnabled = _centeredProjection && _viewClip;
+		if (_viewClipEnabled) {
+			glClipPlane(GL_CLIP_PLANE0, _viewClipPlane);
+			glEnable(GL_CLIP_PLANE0);
+		} else {
+			glDisable(GL_CLIP_PLANE0);
+		}
+#endif
 
 		if (_fog) {
 			glEnable(GL_FOG);

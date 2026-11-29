@@ -96,6 +96,13 @@ void Game::clearGlobalData() {
 	_aimYawValid = false;
 	_strafeOffset = _strafeTarget = 0;
 	_fpsDisplay = 0;
+	_interFrameT = -1;
+	_blendVertexPoolUsed = 0;
+	_camClipActive = false;
+	_camRayX = _camRayZ = 0;
+	_promptsCount = 0;
+	memset(_mapSeen, 0, sizeof(_mapSeen));
+	_blendStatBlended = _blendStatMeshes = 0;
 	_crossTarget = 0;
 	_crossX = _crossZ = 0;
 	_fireOverrideTicks = 0;
@@ -1186,6 +1193,8 @@ bool Game::displayPsxLevelLoadingScreen() {
 
 void Game::initLevel(bool keepInventoryObjects) {
 	_autoUseTarget = 0;
+	memset(_mapSeen, 0, sizeof(_mapSeen));
+	_promptsCount = 0;
 	_crossTarget = 0;
 	_fireOverrideTicks = 0;
 	_aimYawValid = false;
@@ -2699,6 +2708,7 @@ void Game::doTick() {
 	runObject(_objectsPtrTable[kObjPtrWorld]->o_child);
 	if (isMouseLookActive() && o_strafe) {
 		applyStrafePush(xStrafe, zStrafe);
+		updateMapSeen();
 	}
 	if (_mainLoopCurrentMode == 1) {
 		GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
@@ -2898,6 +2908,7 @@ get_envani:
 bool Game::addSceneObjectToList(int xPos, int yPos, int zPos, GameObject *o) {
 	assert(_sceneObjectsCount < kSceneObjectsTableSize);
 	SceneObject *so = &_sceneObjectsTable[_sceneObjectsCount];
+	so->blendVertices = 0;
 	int16_t key = _res.getChild(kResType_ANI, o->anim.currentAnimKey);
 	if (key == 0) {
 		if (o->objKey == _cameraViewKey) {
@@ -2912,7 +2923,13 @@ bool Game::addSceneObjectToList(int xPos, int yPos, int zPos, GameObject *o) {
 	debug(kDebug_GAME, "Game::addSceneObjectToList o %p key %d tree %d", o, key, p_anifram[2]);
 	if (p_anifram[2] == 9) {
 		uint8_t *p_poly3d;
+		// initMesh steps the texture animation (env) of the object on each call: the
+		// render-only frames must not run it faster than the game ticks
+		const int env = o->specialData[1][20];
 		uint8_t *p_form3d = initMesh(kResType_F3D, READ_LE_UINT16(p_anifram), &so->verticesData, &so->polygonsData, o, &p_poly3d, &o->specialData[1][20]);
+		if (_interFrameT >= 0) {
+			o->specialData[1][20] = env;
+		}
 		if (!p_form3d) {
 			warning("Game::addSceneObjectToList() failed loading mesh for '%s'", o->name);
 			return false;
@@ -2940,6 +2957,23 @@ bool Game::addSceneObjectToList(int xPos, int yPos, int zPos, GameObject *o) {
 					so->x = _plyBodyX - (int)(((int64_t)cosy * cx - (int64_t)siny * cz) >> 15);
 					so->z = _plyBodyZ - (int)(((int64_t)siny * cx + (int64_t)cosy * cz) >> 15);
 				}
+			}
+		}
+		if (isMouseLookActive()) {
+			const int frameYaw = (int8_t)p_anifram[3] * 16;
+			const int polyKey = READ_LE_UINT16(p_form3d + 16);
+			if (_interFrameT >= 0) {
+				blendSceneObjectPose(so, o, frameYaw, polyKey);
+			} else {
+				// the pose drawn on this tick, the render-only frames blend from it
+				o->blendTick = _ticks + 1;
+				o->blendF3dKey = READ_LE_UINT16(p_anifram);
+				o->blendPolyKey = polyKey;
+				o->blendFrameYaw = frameYaw;
+				o->blendX = so->x;
+				o->blendY = so->y;
+				o->blendZ = so->z;
+				o->blendPitch = so->pitch;
 			}
 		}
 	} else {
@@ -3005,6 +3039,7 @@ static int compareSceneObjectBackToFront(const void *p1, const void *p2) {
 
 void Game::addObjectsToScene() {
 	_sceneObjectsCount = 0;
+	_blendVertexPoolUsed = 0;
 	bool cameraInList = false;
 	for (int i = 0; i < _objectsDrawCount; ++i) {
 		GameObject *o = _objectsDrawList[i];
@@ -3194,14 +3229,14 @@ void Game::drawSceneObjectMesh(SceneObject *so, int flags) {
 					return;
 				}
 				assert(index < verticesCount);
-				polygonPoints[i] = READ_VERTEX32(verticesData + index * 4);
+				polygonPoints[i] = so->blendVertices ? so->blendVertices[index] : READ_VERTEX32(verticesData + index * 4);
 			}
 		} else {
 			count &= 15;
 			for (int i = 0; i <= count; ++i) {
 				int index = READ_LE_UINT16(polygonsData); polygonsData += 2;
 				assert(index < verticesCount);
-				polygonPoints[i] = READ_VERTEX32(verticesData + index * 4);
+				polygonPoints[i] = so->blendVertices ? so->blendVertices[index] : READ_VERTEX32(verticesData + index * 4);
 			}
 		}
 		if (flags & 0x40000) {
@@ -3426,15 +3461,32 @@ bool Game::redrawSceneGridCell(int x, int z, CellMap *cell) {
 	Vertex quad[4];
 	initVerticesGround(quad, x, z);
 	if (cell->type != 20 && cell->type != 32) {
-		const int index = _sceneGroundMap[x][z];
+		int index = _sceneGroundMap[x][z];
+		// mouse look: walls get a floor and a ceiling cap (hidden by the walls, they show
+		// when the camera cut slices a wall: solid, not the outside of the map)
+		const bool wallCap = (cell->type == 1 && isMouseLookActive());
+		if (wallCap && (index < 2 || index >= 512)) {
+			static const int kNeighbours[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+			for (int i = 0; i < 4; ++i) {
+				const int nx = x + kNeighbours[i][0], nz = z + kNeighbours[i][1];
+				if (nx >= 0 && nx < kMapSizeX && nz >= 0 && nz < kMapSizeZ && _sceneCellMap[nx][nz].type != 1) {
+					const int n = _sceneGroundMap[nx][nz];
+					if (n >= 2 && n < 512) {
+						index = n;
+						break;
+					}
+				}
+			}
+		}
 		if (index >= 0 && index < 512) {
 			_sceneAnimationsTable[index].type |= 0x10;
 			if (index != 0 && index != 1) {
 				SpriteImage *spr = &_sceneAnimationsTextureTable[index];
 				if (spr->data) {
 					const uint8_t *texData = _spriteCache.getData(spr->key, spr->data);
+					_render->suspendViewClip(true); // the camera cut never removes the floor and ceiling
 					_render->drawPolygonTexture(quad, 4, 9, texData, spr->w, spr->h, spr->key);
-					if (_params.ceiling && cell->type != 1) {
+					if (_params.ceiling && (cell->type != 1 || wallCap)) {
 						// the original never shows the ceiling: mirror the ground texture
 						// at the top of the walls (y 0), darkened
 						for (int i = 0; i < 4; ++i) {
@@ -3445,6 +3497,7 @@ bool Game::redrawSceneGridCell(int x, int z, CellMap *cell) {
 						_render->setTextureTint(255, 255, 255);
 						initVerticesGround(quad, x, z);
 					}
+					_render->suspendViewClip(false);
 				}
 			}
 		}
@@ -3568,7 +3621,25 @@ void Game::redrawSceneGroundWalls() {
 			_sceneCellMap[x][z].draw = 0;
 		}
 	}
-	rayCastWall(_xPosObserver << 1, _zPosObserver << 1);
+	if (_mouseLookOverride && _render->isCenteredProjection()) {
+		// mouse look camera: rays from the camera, or from the clip plane when the camera
+		// is behind a wall (see placeShoulderCamera)
+		rayCastWall(_camRayX << 1, _camRayZ << 1, false);
+		if (_camClipActive) {
+			// the cut part of the view (camera to cut): its floor, ceiling and wall caps
+			const int xa = MIN(_xPosObserver, _camRayX) >> 19, xb = MAX(_xPosObserver, _camRayX) >> 19;
+			const int za = MIN(_zPosObserver, _camRayZ) >> 19, zb = MAX(_zPosObserver, _camRayZ) >> 19;
+			for (int cx = xa - 2; cx <= xb + 2; ++cx) {
+				for (int cz = za - 2; cz <= zb + 2; ++cz) {
+					if (cx >= 0 && cx < kMapSizeX && cz >= 0 && cz < kMapSizeZ) {
+						_sceneCellMap[cx][cz].draw |= kCellMapDrawGround;
+					}
+				}
+			}
+		}
+	} else {
+		rayCastWall(_xPosObserver << 1, _zPosObserver << 1);
+	}
 	_render->clearScreen();
 	if (_decorTexture != 0) {
 		SpriteImage *spr = &_sceneAnimationsTextureTable[_decorTexture];
@@ -4268,6 +4339,8 @@ void Game::updateScreen() {
 		const int mode = isConradInShootingPos() ? (_crossTarget ? 2 : 0) : (isAimingAtInteractiveObject() ? 1 : 0);
 		_render->drawCrosshair(kScreenWidth / 2, kScreenHeight / 2, mode);
 	}
+	drawInteractPrompts();
+	drawMinimap(); // over the prompts
 	drawFps();
 	if (_mainLoopCurrentMode == 1) {
 		printGameMessages();

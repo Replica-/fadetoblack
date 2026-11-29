@@ -459,6 +459,8 @@ struct AutoTest {
 				}
 			} else if (strcmp(cmd, "objects") == 0) {
 				stub->dumpNearbyObjects(stdout);
+			} else if (strcmp(cmd, "allobjects") == 0) {
+				stub->dumpAllObjects(stdout);
 			} else if (strcmp(cmd, "quit") == 0) {
 				return false;
 			} else {

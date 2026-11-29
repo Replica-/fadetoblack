@@ -29,6 +29,7 @@ static const char *USAGE =
 	"  --mouse                     Enable mouse controls (on-screen icons)\n"
 	"  --classic-controls          Original keyboard controls (no WASD/mouse look)\n"
 	"  --no-ceiling                Do not draw ceilings\n"
+	"  --no-minimap                Do not draw the minimap (mouse look)\n"
 	"  --mouse-sensitivity=NUM     Mouse look sensitivity (default 50)\n"
 	"  --no-fog                    Disable fog rendering\n"
 	"  --no-gouraud                Disable gouraud shading\n"
@@ -118,6 +119,7 @@ struct GameStub_F2B : GameStub {
 		_params.cheats = kCheatAutoReloadGun | kCheatActivateButtonToShoot | kCheatStepWithUpDownInShooting;
 		_params.mouseLook = true;
 		_params.ceiling = true;
+		_params.minimap = true;
 		_params.mouseLookSensitivity = 50;
 		_soundFont = 0;
 		memset(&_renderParams, 0, sizeof(_renderParams));
@@ -205,6 +207,7 @@ struct GameStub_F2B : GameStub {
 				{ "classic-controls",  no_argument,       0, 21 },
 				{ "mouse-sensitivity", required_argument, 0, 22 },
 				{ "no-ceiling",        no_argument,       0, 23 },
+				{ "no-minimap",        no_argument,       0, 24 },
 				// debug
 				{ "init-state",    required_argument, 0, 101 },
 				{ 0, 0, 0, 0 }
@@ -292,6 +295,9 @@ struct GameStub_F2B : GameStub {
 				break;
 			case 23:
 				_params.ceiling = false;
+				break;
+			case 24:
+				_params.minimap = false;
 				break;
 			case 22:
 				_params.mouseLookSensitivity = atoi(optarg);
@@ -645,6 +651,8 @@ struct GameStub_F2B : GameStub {
 			}
 		}
 		fprintf(fp, "aim %d strafe %d ", _g->_aimYawValid ? _g->_aimYaw : -1, _g->_strafeOffset);
+		fprintf(fp, "blended %d/%d ", _g->_blendStatBlended, _g->_blendStatMeshes);
+		fprintf(fp, "camclip %d ", _g->_camClipActive ? 1 : 0);
 		fprintf(fp, "camstate %d inset %d viewkey %d tilt %d ", _g->_cameraState, _g->_mouseLookInset ? 1 : 0, _g->_cameraViewKey, _g->_mouseLookTilt);
 		fprintf(fp, "state %d level %d mouselook %d yaw %d gunpos %d (var9 %d) life %d ammo %d aimInteractive %d\n",
 			_state, _g->_level, isMouseLookActive() ? 1 : 0, o ? (o->pitch & 1023) : -1,
@@ -722,6 +730,35 @@ struct GameStub_F2B : GameStub {
 				fprintf(fp, "  cell %d,%d obj %d '%s' parent '%s' type 0x%x sub 0x%x flags 0x%x/0x%x state %d sd8 0x%x sd23 %d script %d\n",
 						x - cx, z - cz, o->objKey, o->name ? o->name : "", (o->o_parent && o->o_parent->name) ? o->o_parent->name : "",
 						o->specialData[1][21], o->specialData[1][22], o->flags[0], o->flags[1], o->state, o->specialData[1][8], o->specialData[1][23], o->scriptKey);
+				}
+			}
+		}
+		fflush(fp);
+	}
+	// every object with a collision box in the level (headless tests)
+	virtual void dumpAllObjects(FILE *fp) {
+		if (_state != kStateGame) {
+			return;
+		}
+		GameObject *o_ply = _g->getObjectByKey(_g->_varsTable[kVarPlayerObject]);
+		static GameObject *seen[4096];
+		int seenCount = 0;
+		for (int x = 0; x < kMapSizeX; ++x) {
+			for (int z = 0; z < kMapSizeZ; ++z) {
+				for (CollisionSlot *slot = _g->getCellMap(x, z)->colSlot; slot; slot = slot->next) {
+					GameObject *o = slot->o;
+					bool dup = false;
+					for (int i = 0; i < seenCount && !dup; ++i) {
+						dup = (seen[i] == o);
+					}
+					if (dup || seenCount >= 4096) {
+						continue;
+					}
+					seen[seenCount++] = o;
+					fprintf(fp, "  all cell %d,%d obj %d '%s' parent '%s' type 0x%x sub 0x%x flags 0x%x/0x%x state %d script %d use %d\n",
+						x, z, o->objKey, o->name ? o->name : "", (o->o_parent && o->o_parent->name) ? o->o_parent->name : "",
+						o->specialData[1][21], o->specialData[1][22], o->flags[0], o->flags[1], o->state, o->scriptKey,
+						(o_ply && _g->isInteractableObject(o, o_ply)) ? 1 : 0);
 				}
 			}
 		}

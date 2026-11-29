@@ -614,12 +614,15 @@ void Game::drawForcedViewInset() {
 	_render->setCameraPitch(_yRotObserver & 1023);
 	_render->setCameraTilt(0);
 	_render->setCenteredProjection(false);
+	const bool clipActive = _camClipActive;
+	_camClipActive = false; // the game camera: no cut away, rays from its own position
 	_render->beginInset();
 	++_rayCastCounter;
 	redrawSceneGroundWalls();
 	addObjectsToScene();
 	_render->endInset();
 	_render->setCenteredProjection(true);
+	_camClipActive = clipActive;
 
 	// objects seen by either view are in the draw list (clearObjectsDrawList resets them)
 	for (int i = 0; i < mainDrawCount; ++i) {
@@ -800,20 +803,111 @@ void Game::placeShoulderCamera(int xPly, int zPly) {
 	_camSide = side;
 	const int xShoulder = xPly + fixedMul(g_sin[sideYaw], side, 15);
 	const int zShoulder = zPly + fixedMul(g_cos[sideYaw], side, 15);
-	int back = updateCameraDist(xShoulder, zShoulder, backYaw, (kBack + kMargin) << 15) - (kMargin << 15);
-	if (back < (2 << 15)) {
-		back = 2 << 15;
-	}
-	if (_camSmoothValid) {
-		back = _camBack + (back - _camBack) / ((back < _camBack) ? 2 : 6);
-	}
-	_camBack = back;
 	_camSmoothValid = true;
+	// the camera always stays at its distance, a wall behind the player does not push it
+	// in: the camera goes through the wall, what hides the player is sliced away below
+	int back = kBack << 15;
+	const int wall = updateCameraDist(xShoulder, zShoulder, backYaw, (kBack + kMargin) << 15);
+	int inFront = wall - (kMargin << 15); // the camera fits in front of the wall up to there
+	if (inFront < (2 << 15)) {
+		// little room (back to the wall): closer to the wall, over the head
+		inFront = MIN(2 << 15, wall - (2 << 15));
+	}
+	if (inFront < back) {
+		// looking up or down from behind the wall would show the outside of the map:
+		// the camera slides in front of the wall as it tilts (all the way at a third of
+		// the tilt range, about 20 degrees)
+		const int tilt = MIN(ABS(_mouseLookTilt) * 3, (int)kMouseLookTiltMax);
+		back -= (int)((int64_t)(back - inFront) * tilt / kMouseLookTiltMax);
+	}
 	_xPosObserver = xShoulder + fixedMul(g_sin[backYaw], back, 15);
 	_zPosObserver = zShoulder + fixedMul(g_cos[backYaw], back, 15);
-	// a wall behind pushes the camera in: rise over the head instead of going through it
-	// (larger values are higher, about 16 units over the head when right behind it)
+	// pulled in (tilted): rise over the head (larger values are higher)
 	const int closer = kBack - (back >> 15);
 	_yPosObserver = (kHeight + (closer > 0 ? closer * 16 / kBack : 0)) << 15;
 	_focalDistance = 0;
+	// Everything between the camera and the player that hides him (the walls the camera
+	// went through, furniture...) is sliced away: the whole view is cut by a vertical
+	// plane across it, just past the farthest of them (found along lines from the camera
+	// to the player's body). Floors and ceilings are not cut, they never hide him (see
+	// redrawSceneGridCell). The visibility rays and the crosshair ray start at the cut.
+	const int fwdYaw = (backYaw + 512) & 1023;
+	const int fx = g_sin[fwdYaw], fz = g_cos[fwdYaw]; // towards the player
+	const int plyDepth = (int)(((int64_t)(xPly - _xPosObserver) * fx + (int64_t)(zPly - _zPosObserver) * fz) >> 15);
+	const int cutMax = plyDepth - (4 << 15); // the player stays whole
+	int cut = findViewOccluderDepth(_xPosObserver, _zPosObserver, xPly, zPly, sideYaw, fx, fz, cutMax);
+	_camClipActive = (cut >= 0 && cutMax > 0);
+	if (_camClipActive) {
+		cut = MIN(cut + (1 << 15), cutMax);
+		_camClipX = _xPosObserver + fixedMul(fx, cut, 15);
+		_camClipZ = _zPosObserver + fixedMul(fz, cut, 15);
+		_camClipNx = fx;
+		_camClipNz = fz;
+		// on the line to the player, just past the cut
+		const int rayDepth = MIN(cut + (1 << 15), plyDepth);
+		const int t = (plyDepth > 0) ? (int)(((int64_t)rayDepth << 15) / plyDepth) : (1 << 15);
+		_camRayX = _xPosObserver + fixedMul(xPly - _xPosObserver, t, 15);
+		_camRayZ = _zPosObserver + fixedMul(zPly - _zPosObserver, t, 15);
+	} else {
+		_camRayX = _xPosObserver;
+		_camRayZ = _zPosObserver;
+	}
+	const float kPos = 1.f / (1 << kPosShift);
+	_render->setViewClip(_camClipActive, _camClipX * kPos, _camClipZ * kPos, _camClipNx / 32768.f, _camClipNz / 32768.f);
+}
+
+// Depth (along the view, fx/fz) of the farthest wall or drawn object on the lines from
+// the camera to the player's body (centre and both sides), -1 if nothing hides him.
+int Game::findViewOccluderDepth(int xCam, int zCam, int xPly, int zPly, int sideYaw, int fx, int fz, int maxDepth) {
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	int best = -1;
+	static const int kOffsets[] = { -3, 0, 3 }; // units across the body
+	for (int k = 0; k < 3; ++k) {
+		const int xT = xPly + fixedMul(g_sin[sideYaw], kOffsets[k] << 15, 15);
+		const int zT = zPly + fixedMul(g_cos[sideYaw], kOffsets[k] << 15, 15);
+		const int dx = xT - xCam, dz = zT - zCam;
+		const int len = MAX(ABS(dx), ABS(dz)) >> 15; // units
+		const int steps = len * 2 + 1;               // every half unit
+		for (int i = 0; i <= steps; ++i) {
+			const int x = xCam + (int)((int64_t)dx * i / steps);
+			const int z = zCam + (int)((int64_t)dz * i / steps);
+			const int depth = (int)(((int64_t)(x - xCam) * fx + (int64_t)(z - zCam) * fz) >> 15);
+			if (depth > maxDepth) {
+				break;
+			}
+			const int cx = x >> 19, cz = z >> 19;
+			bool hit = false;
+			if (cx < 0 || cx >= kMapSizeX || cz < 0 || cz >= kMapSizeZ) {
+				hit = true;
+			} else {
+				const CellMap *cell = &_sceneCellMap[cx][cz];
+				// walls, thin walls, grids and closed doors
+				if (cell->type == 1 || (cell->type >= 3 && cell->type != 20 && cell->type != 32)) {
+					hit = true;
+				} else {
+					for (CollisionSlot *slot = cell->colSlot; slot && !hit; slot = slot->next) {
+						const GameObject *o = slot->o;
+						if (!o || o == o_ply || o->o_parent == o_ply || (o->flags[1] & 8) == 0) {
+							continue; // the player, his gun, the invisible triggers
+						}
+						const int ox = o->xPosParent + o->xPos, oz = o->zPosParent + o->zPos;
+						hit = (x >= ox + o->xFrm1 && x <= ox + o->xFrm2 && z >= oz + o->zFrm1 && z <= oz + o->zFrm2);
+					}
+				}
+			}
+			if (hit && depth > best) {
+				best = depth;
+			}
+		}
+	}
+	return best;
+}
+
+// a point is behind the camera clip plane (cut away, between the camera and the player)
+bool Game::isBehindCameraClip(int x, int z) const {
+	if (!_camClipActive) {
+		return false;
+	}
+	const int64_t d = (int64_t)(x - _camClipX) * _camClipNx + (int64_t)(z - _camClipZ) * _camClipNz;
+	return d < 0;
 }

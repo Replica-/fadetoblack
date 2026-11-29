@@ -270,6 +270,11 @@ struct GameObject {
 	int xPosWorldDrawn, yPosWorldDrawn, zPosWorldDrawn, pitchDrawn;
 	int drawnTick; // _ticks + 1 when recorded, 0 never
 	int glideShiftX, glideShiftY, glideShiftZ; // shift applied while drawing a render-only frame
+	int glideShiftPitch;
+	// mesh pose drawn on the last game tick, blended with the current one in the render-only frames
+	int blendTick; // _ticks + 1 when recorded
+	int blendF3dKey, blendPolyKey, blendFrameYaw;
+	int blendX, blendY, blendZ, blendPitch;
 };
 
 struct CollisionSlot {
@@ -335,6 +340,7 @@ struct SceneObject {
 	uint8_t *polygonsData;
 	int verticesCount;
 	uint8_t *verticesData;
+	Vertex *blendVertices; // render-only frames: pose blended between two animation frames (or 0)
 	SpriteImage spr;
 	int xmin, zmin, xmax, zmax;
 	GameObject *o;
@@ -449,6 +455,7 @@ struct GameParams {
 	uint32_t cheats;
 	bool mouseLook;           // WASD + mouse aim control scheme
 	bool ceiling;             // draw a ceiling over the floor cells
+	bool minimap;             // mouse look: minimap of the seen areas
 	int mouseLookSensitivity; // yaw units (1024 per turn) per 100 pixels of mouse motion
 };
 
@@ -844,6 +851,17 @@ struct Game {
 		int angle;     // relative to the player's aim, 1024 per turn
 	};
 	static const int kInteractablesMax = 32;
+	static const int kInteractReach = 40; // units (a cell is 16): E prompt and walk to use
+	struct InteractPrompt {
+		float u, v; // overlay coordinates
+		bool highlight;
+	} _prompts[kInteractablesMax];
+	int _promptsCount;
+	bool _mapSeen[kMapSizeX][kMapSizeZ]; // minimap: cells seen this level
+	bool isInteractableObject(const GameObject *o, const GameObject *o_ply);
+	void drawInteractPrompts();
+	void updateMapSeen();
+	void drawMinimap();
 	bool isAimingAtInteractiveObject(GameObject **found = 0);
 	bool hasLineOfSight(int x0, int z0, int x1, int z1) const;
 	int collectInteractables(Interactable *list, int max);
@@ -853,6 +871,17 @@ struct Game {
 	bool getPoseCentre(GameObject *o, int *cx, int *cz, int *pitch);
 	void getPlayerBodyPos(GameObject *o, int *x, int *z);
 	void setPlayerBodyDrawPos(GameObject *o, int x, int z);
+	bool _camClipActive;     // mouse look camera behind a wall: cut away up to the plane
+	int _camClipX, _camClipZ, _camClipNx, _camClipNz;
+	int _camRayX, _camRayZ;  // start of the visibility rays (camera or clip plane)
+	bool isBehindCameraClip(int x, int z) const;
+	int findViewOccluderDepth(int xCam, int zCam, int xPly, int zPly, int sideYaw, int fx, int fz, int maxDepth);
+	int _interFrameT;        // render-only frame: 0..256 of the way to the next tick, -1 otherwise
+	enum { kBlendVertexPoolSize = 8192 };
+	Vertex _blendVertexPool[kBlendVertexPoolSize];
+	int _blendVertexPoolUsed;
+	int _blendStatBlended, _blendStatMeshes; // last render-only frame: meshes blended / drawn (debug)
+	void blendSceneObjectPose(SceneObject *so, GameObject *o, int frameYaw, int polyKey);
 	bool _plyBodyDraw;      // draw the player so that its body centre is at _plyBodyX/Z
 	int _plyBodyX, _plyBodyZ;
 	int _plyBodyPrevX, _plyBodyPrevZ; // body centre drawn on the last tick
@@ -1001,7 +1030,7 @@ struct Game {
 	int rayCast(GameObject *o, int x, RayCastCallbackType callback, int type);
 	int rayCastMono(GameObject *o, int x, CellMap *cellMap, RayCastCallbackType callback, int delta);
 	int rayCastCamera(GameObject *o, int x, CellMap *cellMap, RayCastCallbackType callback);
-	void rayCastWall(int x, int z);
+	void rayCastWall(int x, int z, bool shiftBack = true);
 
 	// saveload.cpp
 	bool saveGameState(int num);

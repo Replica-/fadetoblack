@@ -89,9 +89,6 @@ void Game::doCabinet() {
 			}
 		}
 	}
-	if (_params.mouseLook && !_params.mouseMode && !inp.pointers[0][0].down && inp.pointers[0][1].down) {
-		inp.spaceKey = true; // mouse look scheme: left click takes the item
-	}
 	if (inp.spaceKey) {
 		inp.spaceKey = false;
 		if (_cabinetItemCount > 0) {

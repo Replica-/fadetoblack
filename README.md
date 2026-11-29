@@ -54,7 +54,8 @@ Keyboard and mouse (default):
 
 ```
     Mouse          free look: left/right turns Conrad, up/down tilts the camera
-                   (over the shoulder third person camera, closer when aiming)
+                   (over the shoulder third person camera, closer when aiming;
+                   it goes through the walls behind Conrad, they are cut away)
     W              run forward
     S              walk backward
     C              duck
@@ -62,16 +63,20 @@ Keyboard and mouse (default):
                    keeping the aim
     Shift          walk (or steps)
     Space          jump
-    Left / right   gun holstered: draw the gun. Gun out: shoot at what the
-    click          crosshair points at (it turns red over an enemy).
-                   Left click on a marked thing you can use (door controls,
-                   locks, cupboards...: the crosshair turns yellow) walks
-                   Conrad to it and uses it. Left click also takes items
-                   from an opened cupboard
+    Left / right   shoot (gun out) at what the crosshair points at (it turns
+    click          red over an enemy). The buttons only shoot, use Q to draw
     Q              holster / draw the gun
     W (gun out)    creep forward step by step, the gun stays out
     R              reload gun
-    E              action key of the original game (must stand on the spot)
+    E              near something you can use (switches, cupboards, chests,
+                   terminals, lifts...) an E key prompt shows on
+                   it, the highlighted one (closest to the crosshair, which
+                   turns yellow) is used: Conrad walks to it and uses it.
+                   Otherwise the action key of the original game. Also takes
+                   items from an opened cupboard. Doors open by themselves
+                   as Conrad walks to them
+    Minimap        bottom right: the walls (green) and doors (yellow) of the
+                   areas seen, turned with the aim (forward is up)
     Tab            change inventory category
     I              inventory menu
     U              use current item
@@ -80,6 +85,7 @@ Keyboard and mouse (default):
     F5 / F9        save / load game state
     Alt+Enter      toggle fullscreen
     --mouse-sensitivity=NUM   change mouse speed (default 50)
+    --no-minimap              hide the minimap
 ```
 
 Use `--classic-controls` for the original keyboard layout below. Key mappings

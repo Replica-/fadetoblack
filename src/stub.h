@@ -69,6 +69,7 @@ struct GameStub {
 	virtual void queueMouseButton(int button, int down) = 0; // 0 left, 1 right
 	virtual void dumpState(FILE *fp) = 0; // --autotest diagnostics
 	virtual void dumpNearbyObjects(FILE *fp) = 0;
+	virtual void dumpAllObjects(FILE *fp) = 0;
 	virtual void setFps(int fps) = 0; // shown in the top right corner during game play
 	virtual void debugTeleport(int x, int z, int yaw) = 0; // --autotest only, units of 1/16 world unit
 };

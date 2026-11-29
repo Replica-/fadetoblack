@@ -937,14 +937,16 @@ int Game::rayCastCamera(GameObject *o, int sx, CellMap *cm, RayCastCallbackType 
 	return objKey;
 }
 
-void Game::rayCastWall(int x, int z) {
+void Game::rayCastWall(int x, int z, bool shiftBack) {
 	++_rayCastCounter;
 
 	_xPosRay = x << 2;
 	_zPosRay = z << 2;
 
-	_xPosRay += _ySinObserver << 6;
-	_zPosRay -= _yCosObserver << 6;
+	if (shiftBack) { // the eye of the original projection is 16 units behind the camera
+		_xPosRay += _ySinObserver << 6;
+		_zPosRay -= _yCosObserver << 6;
+	}
 
 	const uint32_t rayxex = _xPosRay >> 22;
 	const uint32_t rayxez = _zPosRay >> 22;
