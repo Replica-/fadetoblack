@@ -94,16 +94,34 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v5
         with:
-          path: artifacts
-          merge-multiple: true
+          path: artifacts # one folder per build (f2bgl-sid, f2bgl-fc42...)
+
+      # the distribution builds make files with the same names
+      # (f2bgl-X.Y.Z-Linux.tar.gz): name them after the build
+      - name: Collect release files
+        run: |
+          mkdir release
+          for dir in artifacts/*/; do
+            build=$(basename "$dir")
+            build=${build#f2bgl-}
+            for f in "$dir"*; do
+              name=$(basename "$f")
+              case "$name" in
+                *.AppImage|*windows*) cp "$f" "release/$name" ;;
+                *-Linux.zip) ;; # same content as the tar.gz
+                *-Linux.*) cp "$f" "release/${name/-Linux./-linux-$build.}" ;;
+                *) cp "$f" "release/$build-$name" ;;
+              esac
+            done
+          done
+          ls -l release
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          ls -l artifacts
-          gh release create "$TAG" artifacts/* \
+          gh release create "$TAG" release/* \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "f2bgl $TAG" \
