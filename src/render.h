@@ -72,6 +72,7 @@ struct Render {
 	void setCameraPitch(int a);
 	void setCameraTilt(int a);
 	void setCenteredProjection(bool centered); // mouse look camera
+	float getViewFanTangent() const; // horizontal half width (tangent) the view covers on the map, tilt included
 
 	bool hasTexture(int16_t key);
 	void prepareTextureLut(const uint8_t *data, int w, int h, const uint8_t *clut, int16_t texKey);

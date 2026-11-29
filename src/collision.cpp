@@ -316,8 +316,9 @@ void Game::addObjectToDrawList(CellMap *cell) {
 				while (o_tmp->state == 1 && o_tmp != _objectsPtrTable[kObjPtrWorld]) {
 					o_tmp = o_tmp->o_parent;
 				}
-				if (o_tmp == _objectsPtrTable[kObjPtrWorld]) {
-					assert(_objectsDrawCount < kObjectsDrawListSize);
+				// the list is full: skip the object (assert is compiled out in release builds,
+				// an overflow would write past the array)
+				if (o_tmp == _objectsPtrTable[kObjPtrWorld] && _objectsDrawCount < kObjectsDrawListSize) {
 					_objectsDrawList[_objectsDrawCount] = o;
 					++_objectsDrawCount;
 				}

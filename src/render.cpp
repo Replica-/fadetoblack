@@ -229,6 +229,29 @@ void Render::setCenteredProjection(bool centered) {
 	_centeredProjection = centered;
 }
 
+// The walls raycast works on the map plane: it needs the horizontal half angle covered by
+// the frustum. Tilted up or down, the screen corners point further to the side (the
+// forward part of the corner direction shrinks), see setupProjection(kProjGame).
+float Render::getViewFanTangent() const {
+	const GLfloat aspect = 1.5 * _aspectRatio;
+	float tH, tV; // frustum half tangents, horizontal and vertical (eye space)
+	if (_fov != 0.) {
+		const float h = fabs(tan(_fov * .5) * 7.5);
+		tH = aspect * h / 2;
+		tV = _centeredProjection ? h / 2 : h;
+	} else {
+		tH = .5;
+		tV = _centeredProjection ? aspect / 4 : aspect / 2;
+	}
+	const float a = fabs(_cameraTilt) * M_PI / 180.;
+	const float forward = cos(a) - tV * sin(a);
+	static const float kMaxTangent = 8.; // about 83 degrees
+	if (forward <= tH / kMaxTangent) {
+		return kMaxTangent;
+	}
+	return tH / forward;
+}
+
 void Render::setCameraTilt(int a) {
 	_cameraTilt = a * 360 / 1024.;
 }

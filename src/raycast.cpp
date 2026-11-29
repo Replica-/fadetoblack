@@ -965,8 +965,32 @@ void Game::rayCastWall(int x, int z) {
 			cellMap->rayCastCounter = _rayCastCounter;
 		}
 	}
-	const int margin = kScreenWidth / 2;
-	for (int x = -margin; x < kScreenWidth + margin; ++x) {
-		rayCast(0, x, 0, kRayCastWall);
+	// rays for the columns sx: tangent of the ray = (sx - 160) * 2 / 480. The original
+	// casts sx -160..479 (tangent 4/3, about 53 degrees each side). Looking up or down
+	// (mouse look) the screen corners see further to the sides: widen the fan, with
+	// sparser rays past the original range.
+	static const int kHalfWidth = kScreenWidth / 2;
+	static const int kTangentScale = (256 - kDepth) / 2; // columns per unit of tangent
+	int halfFan = kScreenWidth;
+	const int needed = (int)(_render->getViewFanTangent() * 1.15f * kTangentScale) + 1;
+	if (needed > halfFan) {
+		halfFan = needed;
 	}
+	for (int dx = -halfFan; dx < halfFan; dx += (dx < -kScreenWidth || dx >= kScreenWidth) ? 2 : 1) {
+		rayCast(0, kHalfWidth + dx, 0, kRayCastWall);
+	}
+	// The rays start one cell behind the camera (the original eye is 16 units behind it)
+	// and never draw the walls of their first cell. With the mouse look camera close to a
+	// wall that cell can be the wall right beside the camera: draw the cells around the
+	// camera itself (the depth test hides what is not visible).
+	const int xCam = (x << 2) >> 22;
+	const int zCam = (z << 2) >> 22;
+	for (int cx = xCam - 1; cx <= xCam + 1; ++cx) {
+		for (int cz = zCam - 1; cz <= zCam + 1; ++cz) {
+			if (cx >= 0 && cx < kMapSizeX && cz >= 0 && cz < kMapSizeZ) {
+				getCellMap(cx, cz)->draw |= kCellMapDrawGround | kCellMapDrawWall;
+			}
+		}
+	}
+	getCellMap(rayxex, rayxez)->draw |= kCellMapDrawWall;
 }
