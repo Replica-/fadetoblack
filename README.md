@@ -12,6 +12,13 @@ by Delphine Software, originally reverse engineered by Grégory "cyxx" Montoir.
 This version adds a modern third person shooter control scheme on top of the
 engine (on by default, `--classic-controls` restores the original layout):
 
+| | |
+|:---:|:---:|
+| ![Over the shoulder camera and minimap](dist/screenshots/mouselook_shoulder.png) | ![Corridor with the minimap](dist/screenshots/mouselook_corridor.png) |
+| Over the shoulder camera, crosshair and minimap | Exploring: the minimap shows the areas seen |
+| ![E key prompt on a cupboard](dist/screenshots/mouselook_prompt.png) | ![Forced camera shown as an inset](dist/screenshots/mouselook_inset.png) |
+| E key prompt on something usable | A camera forced by the game, shown as an inset |
+
 - **Mouse look**: free aim left/right and up/down, WASD movement, crosshair
   that turns red over an enemy; shots go where the crosshair points.
 - **Over the shoulder camera**: a third person camera behind Conrad, closer
