@@ -7,6 +7,43 @@ f2bgl is a re-implementation of the engine for the 1995 game "Fade To Black"
 by Delphine Software, originally reverse engineered by Grégory "cyxx" Montoir.
 
 
+## Modern controls fork
+
+This version adds a modern third person shooter control scheme on top of the
+engine (on by default, `--classic-controls` restores the original layout):
+
+- **Mouse look**: free aim left/right and up/down, WASD movement, crosshair
+  that turns red over an enemy; shots go where the crosshair points.
+- **Over the shoulder camera**: a third person camera behind Conrad, closer
+  when aiming. When the game forces a camera view (cutscene cameras, fixed
+  cameras), it is shown as a small inset in the top right corner instead of
+  taking over the screen.
+- **Camera through walls**: the camera keeps its distance; walls and objects
+  between it and Conrad are sliced away so he is always in view.
+- **Smooth rendering**: drawing is decoupled from the 20 game ticks per
+  second (drawn at the display rate), with objects gliding and animation poses blended
+  between ticks.
+- **Movement**: strafe running with A/D (with a torso twist), walking
+  backward with S, ducking with C, creeping forward step by step with W when
+  the gun is out.
+- **Weapons**: Q draws and holsters the gun, the mouse buttons fire, R
+  reloads.
+- **Interaction**: an E key prompt shows on usable things near Conrad
+  (switches, cupboards, chests, terminals, lifts); E walks him to it and
+  uses it. Doors open as he walks up to them.
+- **Minimap**: bottom right, green walls and yellow doors of the areas seen,
+  turned with the aim.
+- **Display**: ceilings drawn over the rooms, pixelated textures by default
+  (no upscaling), FPS counter, Alt+Enter fullscreen toggle.
+- **Windows build**: builds with MSYS2 (UCRT64), F5/F9 quick save/load, and a
+  headless `--autotest` mode for scripted tests.
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): push a
+version tag (`git tag v1.1.0 && git push origin v1.1.0`) or run the Release
+workflow by hand from the Actions tab. It publishes a release with a Windows
+zip (`f2bgl.exe` and its DLLs) and the Linux packages from the CI workflow.
+
+
 ## Running
 
 You will need the original files of the PC release or PC demo.
