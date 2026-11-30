@@ -190,6 +190,7 @@ static void setupMouseLookKeyMap() {
 	gKeyScancodeMap[SDL_SCANCODE_LCTRL]  = kKeyCodeCtrl;
 	gKeyScancodeMap[SDL_SCANCODE_RCTRL]  = kKeyCodeCtrl;
 	gKeyScancodeMap[SDL_SCANCODE_Q]      = kKeyCodeAlt; // holster / draw the gun
+	gKeyScancodeMap[SDL_SCANCODE_F]      = kKeyCodeRoll; // combat roll
 	gKeyScancodeMap[SDL_SCANCODE_LALT]   = 0; // the clicks draw the gun, Alt is kept for Alt+Enter
 	gKeyScancodeMap[SDL_SCANCODE_RALT]   = 0;
 	gKeyScancodeMap[SDL_SCANCODE_TAB]    = kKeyCodeTab;
@@ -430,8 +431,15 @@ struct AutoTest {
 				ev.motion.xrel = atoi(arg1);
 				ev.motion.yrel = atoi(arg2);
 				SDL_PushEvent(&ev);
-			} else if (strcmp(cmd, "lmb") == 0 || strcmp(cmd, "rmb") == 0) {
-				const int button = (cmd[0] == 'l') ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT;
+			} else if (strcmp(cmd, "wheel") == 0) {
+				SDL_Event ev;
+				memset(&ev, 0, sizeof(ev));
+				ev.type = SDL_MOUSEWHEEL;
+				ev.wheel.y = atoi(arg1);
+				ev.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+				SDL_PushEvent(&ev);
+			} else if (strcmp(cmd, "lmb") == 0 || strcmp(cmd, "rmb") == 0 || strcmp(cmd, "mmb") == 0) {
+				const int button = (cmd[0] == 'l') ? SDL_BUTTON_LEFT : ((cmd[0] == 'm') ? SDL_BUTTON_MIDDLE : SDL_BUTTON_RIGHT);
 				if (strcmp(arg1, "up") != 0) {
 					pushButton(button, true);
 				}
@@ -484,6 +492,14 @@ struct AutoTest {
 				stub->dumpNearbyObjects(stdout);
 			} else if (strcmp(cmd, "allobjects") == 0) {
 				stub->dumpAllObjects(stdout);
+			} else if (strcmp(cmd, "giveammo") == 0) {
+				stub->debugGiveAmmo(arg1);
+			} else if (strcmp(cmd, "scananims") == 0) {
+				stub->debugScanAnims(stdout);
+			} else if (strcmp(cmd, "camyaw") == 0) {
+				stub->debugCameraYaw(atoi(arg1));
+			} else if (strcmp(cmd, "rollangle") == 0) {
+				stub->debugRollAngle(atoi(arg1));
 			} else if (strcmp(cmd, "quit") == 0) {
 				return false;
 			} else {
@@ -657,6 +673,8 @@ int main(int argc, char *argv[]) {
 	const uint64_t perfFreq = SDL_GetPerformanceFrequency();
 	const uint64_t frameInterval = (maxFps > 0) ? perfFreq / maxFps : 0;
 	uint64_t nextFrameCount = 0;
+	bool helpClosedByEscape = false;
+	uint32_t nextScriptTick = 0;
 	while (1) {
 		const uint32_t frameTicks = SDL_GetTicks();
 		if (frameTicks - fpsTicks >= 1000) {
@@ -667,8 +685,20 @@ int main(int argc, char *argv[]) {
 			fpsFrames = 0;
 			fpsTicks = frameTicks;
 		}
-		const bool tickDue = !paused && (int)(frameTicks - nextGameTick) >= 0;
-		if (headless && tickDue && !autoTest.step(stub, window)) {
+		// the controls help (F1) pauses the game with mouse look: the render only frames
+		// keep drawing the scene (still) and the help over it
+		const bool helpPause = mouseLook && stub->isHelpVisible() && stub->isMouseLookActive();
+		if (helpPause) {
+			nextGameTick = frameTicks + kTickDuration;
+		}
+		const bool tickDue = !paused && !helpPause && (int)(frameTicks - nextGameTick) >= 0;
+		// the test script steps at the tick rate, the help pause included
+		bool scriptDue = tickDue;
+		if (headless && helpPause && (int)(frameTicks - nextScriptTick) >= 0) {
+			scriptDue = true;
+			nextScriptTick = frameTicks + kTickDuration;
+		}
+		if (headless && scriptDue && !autoTest.step(stub, window)) {
 			quitGame = true;
 		}
 		// capture the mouse for aiming only during game play
@@ -706,6 +736,10 @@ int main(int argc, char *argv[]) {
 			case SDL_KEYUP:
 				if (ev.key.keysym.scancode == SDL_SCANCODE_RETURN && (ev.key.keysym.mod & KMOD_ALT) != 0) {
 					break; // Alt+Enter is handled on key down
+				}
+				if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE && helpClosedByEscape) {
+					helpClosedByEscape = false; // its key down closed the help
+					break;
 				}
 				if (gKeyScancodeMap[ev.key.keysym.scancode] != 0) {
 					stub->queueKeyInput(gKeyScancodeMap[ev.key.keysym.scancode], 0);
@@ -764,6 +798,9 @@ int main(int argc, char *argv[]) {
 						}
 						break;
 					case SDLK_F1:
+						stub->queueKeyInput(kKeyCodeHelp, 1);
+						break;
+					case SDLK_F3:
 						stub->queueKeyInput(kKeyCodeToggleFog, 1);
 						break;
 					case SDLK_F2:
@@ -781,8 +818,16 @@ int main(int argc, char *argv[]) {
 					}
 					break;
 				}
+				if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE && stub->isHelpVisible()) {
+					stub->hideHelp(); // Escape closes the help, not the game menu
+					helpClosedByEscape = true;
+					break;
+				}
 				if (gKeyScancodeMap[ev.key.keysym.scancode] != 0) {
 					stub->queueKeyInput(gKeyScancodeMap[ev.key.keysym.scancode], 1);
+					if (!ev.key.repeat) {
+						stub->queueKeyTap(gKeyScancodeMap[ev.key.keysym.scancode]); // double taps roll
+					}
 				}
 				break;
 			case SDL_JOYHATMOTION:
@@ -843,7 +888,9 @@ int main(int argc, char *argv[]) {
 				break;
 			case SDL_MOUSEMOTION:
 				if (mouseCaptured) {
-					stub->queueMouseLook(ev.motion.xrel, ev.motion.yrel);
+					if (!stub->isHelpVisible()) {
+						stub->queueMouseLook(ev.motion.xrel, ev.motion.yrel);
+					}
 					break;
 				}
 				if (ev.motion.state & SDL_BUTTON_LMASK) {
@@ -856,12 +903,18 @@ int main(int argc, char *argv[]) {
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
 				if (mouseCaptured) {
+					if (stub->isHelpVisible() && ev.button.state == SDL_PRESSED) {
+						break; // no shot when the help closes
+					}
 					switch (ev.button.button) {
 					case SDL_BUTTON_LEFT:
 						stub->queueMouseButton(0, ev.button.state == SDL_PRESSED);
 						break;
 					case SDL_BUTTON_RIGHT:
 						stub->queueMouseButton(1, ev.button.state == SDL_PRESSED);
+						break;
+					case SDL_BUTTON_MIDDLE:
+						stub->queueMouseButton(2, ev.button.state == SDL_PRESSED);
 						break;
 					}
 					break;
@@ -873,6 +926,12 @@ int main(int argc, char *argv[]) {
 				case SDL_BUTTON_RIGHT:
 					stub->queueTouchInput(1, transformPointerX(ev.button.x), transformPointerY(ev.button.y), ev.button.state == SDL_PRESSED);
 					break;
+				}
+				break;
+			case SDL_MOUSEWHEEL:
+				if (mouseCaptured) {
+					// wheel up: camera closer, down: further
+					stub->queueMouseWheel(ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -ev.wheel.y : ev.wheel.y);
 				}
 				break;
 			default:

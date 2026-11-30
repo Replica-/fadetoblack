@@ -97,6 +97,22 @@ void Game::clearGlobalData() {
 	_strafeOffset = _strafeTarget = 0;
 	_fpsDisplay = 0;
 	_interFrameT = -1;
+	_helpVisible = false;
+	_rollRequest = false;
+	_rollRequestDir = 2;
+	_lastTapKey = _lastTapTick = 0;
+	_debugCamYaw = 0;
+	_debugRollAngle = -1;
+	_rollTuckFrame = 0;
+	_rollTicks = 0;
+	_rollYaw = 0;
+	_rollSideways = 0;
+	_rollBackward = false;
+	_camDistanceTarget = kCamDistanceDefault;
+	_camDistance = kCamDistanceDefault << 8;
+	_ammoWheelOpen = false;
+	_ammoWheelX = _ammoWheelY = 0;
+	_ammoWheelPick = 0;
 	_drawingInset = false;
 	_blendVertexPoolUsed = 0;
 	_camClipActive = false;
@@ -1194,6 +1210,9 @@ bool Game::displayPsxLevelLoadingScreen() {
 
 void Game::initLevel(bool keepInventoryObjects) {
 	_autoUseTarget = 0;
+	_rollTuckFrame = 0; // the level's own animations
+	_ammoWheelOpen = false;
+	_ammoWheelPick = 0;
 	memset(_mapSeen, 0, sizeof(_mapSeen));
 	_promptsCount = 0;
 	_crossTarget = 0;
@@ -2709,6 +2728,7 @@ void Game::doTick() {
 	runObject(_objectsPtrTable[kObjPtrWorld]->o_child);
 	if (isMouseLookActive() && o_strafe) {
 		applyStrafePush(xStrafe, zStrafe);
+		applyRollPush();
 		updateMapSeen();
 	}
 	if (_mainLoopCurrentMode == 1) {
@@ -2910,7 +2930,7 @@ bool Game::addSceneObjectToList(int xPos, int yPos, int zPos, GameObject *o) {
 	assert(_sceneObjectsCount < kSceneObjectsTableSize);
 	SceneObject *so = &_sceneObjectsTable[_sceneObjectsCount];
 	so->blendVertices = 0;
-	int16_t key = _res.getChild(kResType_ANI, o->anim.currentAnimKey);
+	int16_t key = getDrawnFrameKey(o); // the tucked pose while the player rolls
 	if (key == 0) {
 		if (o->objKey == _cameraViewKey) {
 			_yRotViewpoint = o->pitch;
@@ -2920,7 +2940,8 @@ bool Game::addSceneObjectToList(int xPos, int yPos, int zPos, GameObject *o) {
 	}
 	uint8_t *p_anifram = _res.getData(kResType_ANI, key, "ANIFRAM");
 	assert(p_anifram != 0);
-	o->anim.aniframData = p_anifram;
+	const int16_t gameKey = _res.getChild(kResType_ANI, o->anim.currentAnimKey);
+	o->anim.aniframData = (key == gameKey) ? p_anifram : _res.getData(kResType_ANI, gameKey, "ANIFRAM"); // the game's frame, not the drawn tuck
 	debug(kDebug_GAME, "Game::addSceneObjectToList o %p key %d tree %d", o, key, p_anifram[2]);
 	if (p_anifram[2] == 9) {
 		uint8_t *p_poly3d;
@@ -3088,7 +3109,9 @@ void Game::addObjectsToScene() {
 			++translucentObjectsCount;
 		} else {
 			if (so->verticesCount != 0) {
-				_render->beginObjectDraw(so->x, so->y, so->z, so->pitch, kPosShift);
+				const int lift = setSceneObjectRoll(so); // y grows downwards
+				_render->beginObjectDraw(so->x, so->y - lift, so->z, so->pitch, kPosShift);
+				_render->setObjectRoll(0, 0, 0, 0, 0, 0);
 				drawSceneObjectMesh(so, so->o->flags[1]);
 				_render->endObjectDraw();
 			} else {
@@ -3103,7 +3126,9 @@ void Game::addObjectsToScene() {
 	// draw transparent
 	for (int i = 0; i < translucentObjectsCount; ++i) {
 		SceneObject *so = translucentObjects[i];
-		_render->beginObjectDraw(so->x, so->y, so->z, so->pitch, kPosShift);
+		const int lift = setSceneObjectRoll(so); // y grows downwards
+		_render->beginObjectDraw(so->x, so->y - lift, so->z, so->pitch, kPosShift);
+		_render->setObjectRoll(0, 0, 0, 0, 0, 0);
 		drawSceneObjectMesh(so, so->o->flags[1]);
 		_render->endObjectDraw();
 	}
@@ -4348,6 +4373,10 @@ void Game::updateScreen() {
 	}
 	if (_params.mouseMode || _params.touchMode) {
 		drawIcons();
+	}
+	if (_mainLoopCurrentMode == 1) {
+		drawAmmoWheel();
+		drawHelp(); // on top of everything
 	}
 	if (_updatePalette) {
 		updatePalette();

@@ -31,10 +31,11 @@ engine (on by default, `--classic-controls` restores the original layout):
   second (drawn at the display rate), with objects gliding and animation poses blended
   between ticks.
 - **Movement**: strafe running with A/D (with a torso twist), walking
-  backward with S, ducking with C, creeping forward step by step with W when
-  the gun is out.
-- **Weapons**: Q draws and holsters the gun, the mouse buttons fire, R
-  reloads.
+  backward with S, ducking with C, rolls with F, creeping forward step
+  by step with W when the gun is out.
+- **Camera**: mouse wheel for the camera distance, middle click resets it.
+- **Weapons**: right click (or Q) draws and holsters the gun, left click
+  fires, R reloads, hold Tab for an ammo wheel to switch ammo types.
 - **Interaction**: an E key prompt shows on usable things near Conrad
   (switches, cupboards, chests, terminals, lifts); E walks him to it and
   uses it. Doors open as he walks up to them.
@@ -106,16 +107,21 @@ Keyboard and mouse (default):
     Mouse          free look: left/right turns Conrad, up/down tilts the camera
                    (over the shoulder third person camera, closer when aiming;
                    it goes through the walls behind Conrad, they are cut away)
+    Mouse wheel    camera distance (closer / further)
+    Middle click   reset the camera distance
     W              run forward
     S              walk backward
     C              duck
+    F              roll: forward, or with A / D / S sideways or backward
+    W W / A A / D D  double tap: roll forward / left / right
     A / D          side step; with W or S: run diagonally (strafe) while
                    keeping the aim
     Shift          walk (or steps)
     Space          jump
-    Left / right   shoot (gun out) at what the crosshair points at (it turns
-    click          red over an enemy). The buttons only shoot, use Q to draw
-    Q              holster / draw the gun
+    Left click     shoot (gun out) at what the crosshair points at (it turns
+                   red over an enemy)
+    Right click    draw / holster the gun
+    Q              draw / holster the gun
     W (gun out)    creep forward step by step, the gun stays out
     R              reload gun
     E              near something you can use (switches, cupboards, chests,
@@ -127,13 +133,19 @@ Keyboard and mouse (default):
                    as Conrad walks to them
     Minimap        bottom right: the walls (green) and doors (yellow) of the
                    areas seen, turned with the aim (forward is up)
-    Tab            change inventory category
+    Hold Tab       ammo wheel: point at an ammo type with the mouse, release
+                   Tab to switch to it (Tab changes the category in the
+                   inventory menu)
+    4              next ammo type
     I              inventory menu
     U              use current item
     1 .. 5         use item #
     Escape         save/load menu (releases the mouse)
     F5 / F9        save / load game state
     Alt+Enter      toggle fullscreen
+    F1             controls help, keyboard / mouse and controller (pauses
+                   the game; F1 or Escape closes it)
+    F3             toggle fog on/off
     --mouse-sensitivity=NUM   change mouse speed (default 50)
     --no-minimap              hide the minimap
     --max-fps=NUM             frame rate cap (default 60, 0 for no limit)
@@ -165,6 +177,7 @@ Classic in-game keys (`--classic-controls`):
     S              save game state
     L              load game state
     + and -        change game state save slot
-    F1             toggle fog on/off
+    F1             controls help
     F2             toggle flat/gouraud shading
+    F3             toggle fog on/off
 ```

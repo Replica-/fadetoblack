@@ -567,7 +567,7 @@ void Game::updateSceneCameraPos() {
 			int xPly, zPly;
 			getPlayerBodyPos(o_ply, &xPly, &zPly);
 			setPlayerBodyDrawPos(o_ply, xPly, zPly);
-			_yRotObserver = (-getAimYaw(o_ply)) & 1023;
+			_yRotObserver = (-getAimYaw(o_ply) - _debugCamYaw) & 1023; // _debugCamYaw: headless tests only
 			placeShoulderCamera(xPly, zPly);
 			_mainCam.x = _xPosObserver;
 			_mainCam.y = _yPosObserver;
@@ -789,17 +789,26 @@ int Game::getCameraAngle(int xRef, int zRef, int pitchRef, int *x, int *z, int *
 // step sideways to the shoulder, then back, stopping short of walls on both rays.
 void Game::placeShoulderCamera(int xPly, int zPly) {
 	const bool aiming = isConradInShootingPos();
+	// the distance set with the mouse wheel (eases there, this runs every frame)
+	const int target = _camDistanceTarget << 8;
+	if (_camDistance != target) {
+		const int step = (target - _camDistance) / 6;
+		_camDistance = (step != 0) ? _camDistance + step : target;
+	}
+	const int distance = _camDistance >> 8;
 	// distances are true distances: the mouse look projection has the eye at the camera
-	const int kBack = aiming ? 16 : 24; // behind the player (a cell is 16 units), closer when aiming
+	const int kBack = MAX(6, aiming ? distance * 2 / 3 : distance); // behind the player (a cell is 16 units), closer when aiming
 	const int kSide = 4;                // over the right shoulder
-	const int kHeight = -28;            // above the head (larger is higher)
+	// above the head (larger is higher), a little higher when further back
+	// (the headless side views are at the height of the crouched player)
+	const int kHeight = (_debugCamYaw != 0) ? -52 : -28 + MAX(0, distance - (int)kCamDistanceDefault) / 3;
 	const int kMargin = 6;              // keep away from walls
 	// object yaw convention: x += sin(a) * d, z += cos(a) * d
 	const int backYaw = (-_yRotObserver + 512) & 1023;
 	const int sideYaw = (backYaw - 256) & 1023; // to the right of the player
 	int side = updateCameraDist(xPly, zPly, sideYaw, (kSide + kMargin) << 15) - (kMargin << 15);
-	if (side < 0) {
-		side = 0;
+	if (side < 0 || _debugCamYaw != 0) {
+		side = 0; // the headless side views are centred on the player
 	}
 	// the wall rays work per map cell: ease the distances so the camera does not jump
 	// at cell boundaries (faster when a wall pulls it in)

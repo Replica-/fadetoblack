@@ -509,7 +509,7 @@ int Game::collectInteractables(Interactable *list, int max) {
 	return n;
 }
 
-// the interactable the crosshair points at, within reach: left click activates it
+// the interactable the crosshair points at, within reach: E activates it
 bool Game::isAimingAtInteractiveObject(GameObject **found) {
 	if (found) {
 		*found = 0;
@@ -643,6 +643,282 @@ static void addEdge(MinimapEdge *edges, int &count, float ax, float az, float bx
 	e->door = door;
 }
 
+// Ammo wheel (mouse look): hold Tab, point at an ammo type with the mouse, release Tab.
+// The ammo types are the children of the first inventory category, the current one
+// first (kObjPtrGun); the game's own ammo key (4, see readInputEvents) moves the
+// current one to the end of the list.
+int Game::getAmmoList(GameObject **list, int max) {
+	int count = 0;
+	if (!_objectsPtrTable[kObjPtrInventaire] || !_objectsPtrTable[kObjPtrInventaire]->o_child) {
+		return 0;
+	}
+	for (GameObject *o = _objectsPtrTable[kObjPtrInventaire]->o_child->o_child; o && count < max; o = o->o_next) {
+		list[count++] = o;
+	}
+	return count;
+}
+
+// the ammo types in a fixed order for the wheel (the game turns its list on each
+// change, the wheel keeps each type at the same place)
+static int getAmmoWheelSlots(Game *g, GameObject **list, int max) {
+	const int count = g->getAmmoList(list, max);
+	for (int i = 1; i < count; ++i) {
+		for (int j = i; j > 0 && list[j]->objKey < list[j - 1]->objKey; --j) {
+			GameObject *tmp = list[j];
+			list[j] = list[j - 1];
+			list[j - 1] = tmp;
+		}
+	}
+	return count;
+}
+
+// the slice the pointer is in, slice 0 at the top then clockwise
+int Game::getAmmoWheelHovered(int count) const {
+	static const int kDeadZone = 24; // mouse units
+	if (count <= 0 || _ammoWheelX * _ammoWheelX + _ammoWheelY * _ammoWheelY < kDeadZone * kDeadZone) {
+		return -1;
+	}
+	float a = atan2f((float)_ammoWheelX, (float)-_ammoWheelY); // 0 up, clockwise
+	if (a < 0) {
+		a += 2 * M_PI;
+	}
+	const float slice = 2 * M_PI / count;
+	return ((int)((a + slice / 2) / slice)) % count;
+}
+
+void Game::openAmmoWheel(bool open) {
+	if (open == _ammoWheelOpen) {
+		return;
+	}
+	if (open) {
+		_ammoWheelOpen = true;
+		_ammoWheelX = _ammoWheelY = 0;
+		return;
+	}
+	_ammoWheelOpen = false;
+	GameObject *list[kAmmoWheelMax];
+	const int count = getAmmoWheelSlots(this, list, kAmmoWheelMax);
+	const int hovered = getAmmoWheelHovered(count);
+	if (hovered >= 0 && list[hovered] != _objectsPtrTable[kObjPtrGun]) {
+		_ammoWheelPick = list[hovered]; // selected on the next tick (selectAmmo)
+	}
+}
+
+// make o the current ammo: turn the list as the game's ammo key does
+void Game::selectAmmo(GameObject *o) {
+	GameObject *list[kAmmoWheelMax];
+	const int count = getAmmoList(list, kAmmoWheelMax);
+	bool found = false;
+	for (int i = 0; i < count && !found; ++i) {
+		found = (list[i] == o);
+	}
+	if (!found) {
+		return;
+	}
+	for (int i = 0; i < count && _objectsPtrTable[kObjPtrGun] && _objectsPtrTable[kObjPtrGun] != o; ++i) {
+		GameObject *gun = _objectsPtrTable[kObjPtrGun];
+		if (!gun->o_next) {
+			break;
+		}
+		GameObject *tmpObj = gun;
+		while (tmpObj->o_next) {
+			tmpObj = tmpObj->o_next;
+		}
+		tmpObj->o_next = gun;
+		_objectsPtrTable[kObjPtrInventaire]->o_child->o_child = gun->o_next;
+		gun->o_next = 0;
+		_objectsPtrTable[kObjPtrTargetCommand]->specialData[1][16] = 1;
+		_objectsPtrTable[kObjPtrGun] = _objectsPtrTable[kObjPtrInventaire]->o_child->o_child;
+		if (_objectsPtrTable[kObjPtrGun]) {
+			_varsTable[15] = _objectsPtrTable[kObjPtrGun]->objKey;
+			if (getMessage(_objectsPtrTable[kObjPtrGun]->objKey, 0, &_tmpMsg) && _tmpMsg.data) {
+				_objectsPtrTable[kObjPtrGun]->text = (const char *)_tmpMsg.data;
+			}
+		}
+	}
+}
+
+void Game::drawAmmoWheel() {
+	if (!_ammoWheelOpen || !isMouseLookActive()) {
+		return;
+	}
+	GameObject *list[kAmmoWheelMax];
+	const int count = getAmmoWheelSlots(this, list, kAmmoWheelMax);
+	if (count == 0) {
+		return;
+	}
+	const int hovered = getAmmoWheelHovered(count);
+	const float ratio = _render->getOverlayUnitRatio(); // round on screen
+	const float cx = kScreenWidth / 2, cy = kScreenHeight / 2;
+	static const float kRadius = 52; // overlay x units
+	// ring
+	static const int kSegments = 48;
+	for (int i = 0; i < kSegments; ++i) {
+		const float a0 = 2 * M_PI * i / kSegments, a1 = 2 * M_PI * (i + 1) / kSegments;
+		_render->drawLine2D(cx + sinf(a0) * kRadius, cy - cosf(a0) * kRadius * ratio,
+			cx + sinf(a1) * kRadius, cy - cosf(a1) * kRadius * ratio, 70, 255, 100, 160);
+	}
+	// pointer
+	if (_ammoWheelX != 0 || _ammoWheelY != 0) {
+		const float len = sqrtf((float)(_ammoWheelX * _ammoWheelX + _ammoWheelY * _ammoWheelY));
+		const float r = MIN(len / 4, kRadius - 6);
+		_render->drawLine2D(cx, cy, cx + _ammoWheelX / len * r, cy + _ammoWheelY / len * r * ratio, 255, 255, 255, 220);
+	}
+	// one label per ammo type: name and rounds (clip / spare)
+	for (int i = 0; i < count; ++i) {
+		GameObject *o = list[i];
+		const float a = 2 * M_PI * i / count;
+		const float lx = cx + sinf(a) * kRadius, ly = cy - cosf(a) * kRadius * ratio;
+		// the name (the game's text ends with ': ' for the count it adds), then the
+		// rounds left: clip and spare, none for the unlimited ones
+		char name[48];
+		snprintf(name, sizeof(name), "%s", o->text ? o->text : "?");
+		for (int n = strlen(name); n > 0 && (name[n - 1] == ':' || name[n - 1] == ' '); --n) {
+			name[n - 1] = 0;
+		}
+		char buf[64];
+		const int type = o->specialData[1][22];
+		const int rounds = o->customData[0] + o->customData[1];
+		static const int kUnlimited = 1 << 24;
+		if (type != 4096 && rounds >= 0 && rounds < kUnlimited) {
+			snprintf(buf, sizeof(buf), "%s %d", name, rounds);
+		} else {
+			snprintf(buf, sizeof(buf), "%s", name);
+		}
+		int tw, th;
+		getStringRect(buf, kFontNameCart, &tw, &th);
+		const bool current = (o == _objectsPtrTable[kObjPtrGun]);
+		const bool hl = (i == hovered);
+		const float bx = lx - tw / 2 - 3, by = ly - 6;
+		_render->drawRect2D(bx, by, tw + 6, 12, hl ? 90 : 0, hl ? 70 : 0, 0, hl ? 230 : 190);
+		const int lr = hl ? 255 : (current ? 120 : 60), lg = hl ? 220 : 255, lb = hl ? 60 : 100;
+		_render->drawLine2D(bx, by, bx + tw + 6, by, lr, lg, lb, 220);
+		_render->drawLine2D(bx + tw + 6, by, bx + tw + 6, by + 12, lr, lg, lb, 220);
+		_render->drawLine2D(bx + tw + 6, by + 12, bx, by + 12, lr, lg, lb, 220);
+		_render->drawLine2D(bx, by + 12, bx, by, lr, lg, lb, 220);
+		memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+		drawString((int)(lx - tw / 2), (int)(ly - 4), buf, kFontNameCart, 0);
+	}
+	// the centre: what releasing Tab selects
+	const char *centre = (hovered >= 0) ? "RELEASE TO SELECT" : "AMMO";
+	int tw, th;
+	getStringRect(centre, kFontNameCart, &tw, &th);
+	memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+	drawString((int)(cx - tw / 2), (int)(cy + 6), centre, kFontNameCart, 0);
+}
+
+// Controls help (F1): keyboard and mouse on the left, controller on the right
+struct HelpLine {
+	const char *key;
+	const char *action;
+};
+
+static const HelpLine kHelpMouseLook[] = {
+	{ "MOUSE", "AIM AND LOOK" },
+	{ "WHEEL", "CAMERA ZOOM" },
+	{ "MIDDLE", "RESET CAMERA" },
+	{ "W A S D", "MOVE AND STRAFE" },
+	{ "SHIFT", "WALK" },
+	{ "SPACE", "JUMP" },
+	{ "C  F", "DUCK  ROLL" },
+	{ "2X W A D", "ROLL THAT WAY" },
+	{ "R CLICK  Q", "DRAW OR HOLSTER GUN" },
+	{ "L CLICK", "SHOOT" },
+	{ "R", "RELOAD" },
+	{ "E", "USE OR ACTION" },
+	{ "HOLD TAB", "AMMO WHEEL" },
+	{ "I", "INVENTORY" },
+	{ "U  1 TO 5", "USE ITEM" },
+	{ "ESC", "SAVE AND LOAD MENU" },
+	{ "F5  F9", "QUICK SAVE  LOAD" },
+	{ "ALT ENTER", "FULLSCREEN" },
+	{ "F3", "FOG ON OR OFF" },
+	{ 0, 0 }
+};
+
+static const HelpLine kHelpClassic[] = {
+	{ "ARROWS", "MOVE" },
+	{ "SHIFT", "WALK" },
+	{ "J", "JUMP" },
+	{ "ALT  V", "GUN MODE" },
+	{ "CTRL  B", "SHOOT" },
+	{ "ENTER", "RELOAD" },
+	{ "SPACE", "ACTION" },
+	{ "TAB", "ITEM CATEGORY" },
+	{ "I", "INVENTORY" },
+	{ "U", "USE ITEM" },
+	{ "1 TO 5", "USE ITEM NUMBER" },
+	{ "ESC", "SAVE AND LOAD MENU" },
+	{ "S  L", "SAVE  LOAD" },
+	{ "ALT ENTER", "FULLSCREEN" },
+	{ "F3", "FOG ON OR OFF" },
+	{ 0, 0 }
+};
+
+// the controller buttons go through the same game keys (see setupKeyMap)
+static const HelpLine kHelpController[] = {
+	{ "STICK", "MOVE" },
+	{ "DPAD", "MOVE" },
+	{ "RB  R3", "WALK" },
+	{ "LB  L3", "JUMP" },
+	{ "A", "GUN" },
+	{ "X", "SHOOT" },
+	{ "B", "USE" },
+	{ "Y", "USE ITEM" },
+	{ "START", "INVENTORY" },
+	{ "BACK", "MENU" },
+	{ 0, 0 }
+};
+
+void Game::drawHelpColumn(const char *title, const void *linesTable, int x, int y, int w) {
+	const HelpLine *lines = (const HelpLine *)linesTable;
+	static const int kLineH = 8;
+	int tw, th;
+	memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+	drawString(x, y, title, kFontNameCart, 0);
+	_render->drawLine2D(x, y + kLineH + 1, x + w, y + kLineH + 1, 70, 255, 100, 200);
+	int keyW = 0;
+	for (int i = 0; lines[i].key; ++i) {
+		getStringRect(lines[i].key, kFontNameCart, &tw, &th);
+		if (tw > keyW) {
+			keyW = tw;
+		}
+	}
+	y += kLineH + 5;
+	for (int i = 0; lines[i].key; ++i, y += kLineH) {
+		memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+		drawString(x, y, lines[i].key, kFontNameCart, 0);
+		memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+		drawString(x + keyW + 8, y, lines[i].action, kFontNameCart, 0);
+	}
+}
+
+void Game::drawHelp() {
+	if (!_helpVisible) {
+		return;
+	}
+	_render->drawRect2D(4, 4, kScreenWidth - 8, kScreenHeight - 8, 0, 0, 0, 255);
+	_render->drawLine2D(4, 4, kScreenWidth - 4, 4, 40, 160, 60, 220);
+	_render->drawLine2D(kScreenWidth - 4, 4, kScreenWidth - 4, kScreenHeight - 4, 40, 160, 60, 220);
+	_render->drawLine2D(kScreenWidth - 4, kScreenHeight - 4, 4, kScreenHeight - 4, 40, 160, 60, 220);
+	_render->drawLine2D(4, kScreenHeight - 4, 4, 4, 40, 160, 60, 220);
+	int tw, th;
+	static const char *kTitle = "CONTROLS";
+	getStringRect(kTitle, kFontNameCart, &tw, &th);
+	memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+	drawString(12, 9, kTitle, kFontNameCart, 0);
+	if (_params.mouseLook) {
+		drawHelpColumn("KEYBOARD AND MOUSE", kHelpMouseLook, 12, 24, 162);
+	} else {
+		drawHelpColumn("KEYBOARD", kHelpClassic, 12, 24, 162);
+	}
+	drawHelpColumn("CONTROLLER", kHelpController, 196, 24, 112);
+	static const char *kClose = "F1 OR ESC TO CLOSE";
+	getStringRect(kClose, kFontNameCart, &tw, &th);
+	memset(&_drawCharBuf, 0, sizeof(_drawCharBuf));
+	drawString(kScreenWidth - 12 - tw, 9, kClose, kFontNameCart, 0);
+}
+
 void Game::drawMinimap() {
 	if (!isMouseLookActive() || !_params.minimap) {
 		return;
@@ -732,9 +1008,13 @@ void Game::drawMinimap() {
 //   S            walk backward (repeated back steps)
 //   C            duck (down)
 //   A/D          side step (shift + left/right), mouse steers when running
-//   left click   gun out: shoot (ctrl), otherwise activate the targeted interactable
-//   right click  draw / holster the gun (alt)
+//   left click   gun out: shoot (ctrl)
+//   right click  draw / holster the gun (alt), like Q
 void Game::updateMouseLookInput() {
+	if (_ammoWheelPick) {
+		selectAmmo(_ammoWheelPick); // chosen on the ammo wheel
+		_ammoWheelPick = 0;
+	}
 	const bool forward = (inp.dirMask & kInputDirUp) != 0;
 	const bool backward = inp.backStepKey;
 	const uint8_t sideMask = inp.dirMask & (kInputDirLeft | kInputDirRight);
@@ -772,8 +1052,11 @@ void Game::updateMouseLookInput() {
 		inp.footStepKey = (_ticks & 1) == 0;
 	}
 	_forwardPrev = forward;
-	// the mouse buttons only fire (gun out), Q draws and holsters the gun. E on a marked
-	// thing walks the player to it and uses it, otherwise E is the action key of the game.
+	// left click fires (gun out), right click (or Q) draws and holsters the gun. E on a
+	// marked thing walks the player to it and uses it, otherwise E is the action key.
+	if (_mouseRightPressed && _mouseGunToggleTicks == 0) {
+		_mouseGunToggleTicks = 2; // the gun mode key of the game, held for 2 ticks
+	}
 	_mouseLeftPressed = _mouseRightPressed = false;
 	GameObject *target = 0;
 	if (inp.spaceKey && !aiming && isAimingAtInteractiveObject(&target) && target) {
@@ -788,13 +1071,49 @@ void Game::updateMouseLookInput() {
 		_autoUseYaw = getAngleFromPos(dx, dz) & 1023;
 	}
 	updateAutoUse();
-	if ((_mouseLeftDown || _mouseRightDown) && aiming) {
+	if (_mouseLeftDown && aiming) {
 		inp.ctrlKey = true; // fire
 		_fireOverrideTicks = 8;
 	}
 	if (_mouseGunToggleTicks > 0) {
 		--_mouseGunToggleTicks;
 		inp.altKey = true;
+	}
+	// combat roll (see applyRollPush): forward, or the way A / D / S are held
+	if (_rollRequest) {
+		_rollRequest = false;
+		GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+		if (_rollTicks == 0 && o_ply) {
+			int dir = 0; // relative to the aim, 1024 per turn
+			_rollSideways = 0;
+			int side = 0;
+			if (_rollRequestDir != 2) {
+				side = _rollRequestDir; // double tap
+			} else if (sideMask == kInputDirLeft) {
+				side = -1; // F with A / D / S held
+			} else if (sideMask == kInputDirRight) {
+				side = 1;
+			} else if (backward) {
+				dir = 512;
+			}
+			if (side != 0) {
+				dir = side * 256;
+				_rollSideways = side;
+			}
+			_rollBackward = (dir == 512);
+			_rollYaw = (getAimYaw(o_ply) + dir) & 1023;
+			_rollTicks = kRollTicks;
+		}
+	}
+	if (_rollTicks > 0) {
+		// crouched for the whole roll, no other move
+		inp.dirMask = kInputDirDown;
+		inp.shiftKey = false;
+		inp.footStepKey = false;
+		inp.backStepKey = false;
+		inp.ctrlKey = false;
+		inp.jumpKey = false;
+		_strafeDir = 0;
 	}
 }
 
@@ -910,12 +1229,17 @@ void Game::applyStrafePush(int xBefore, int zBefore) {
 		--_plyMovingTicks;
 	}
 	_plyMoving = (_plyMovingTicks > 0);
-	if (_strafeDir == 0 || !isMouseLookActive() || isConradInShootingPos()) {
+	if (_strafeDir == 0 || !isMouseLookActive() || isConradInShootingPos() || _rollTicks > 0) {
 		return;
 	}
 	static const int kStrafeStep = 3 << 14; // 1.5 units per tick
-	const int a = (getAimYaw(o) + _strafeDir * 256) & 1023;
-	for (int step = kStrafeStep; step >= kStrafeStep / 2; step /= 2) {
+	pushPlayer(o, (getAimYaw(o) + _strafeDir * 256) & 1023, kStrafeStep);
+}
+
+// Move the player by step (15 bit fixed point units) towards a (object yaw), or by half
+// of it, if the place is free (the collision test of the game). false if blocked.
+bool Game::pushPlayer(GameObject *o, int a, int fullStep) {
+	for (int step = fullStep; step >= fullStep / 2; step /= 2) {
 		const int dx = (int)(((int64_t)g_sin[a] * step) >> 15);
 		const int dz = (int)(((int64_t)g_cos[a] * step) >> 15);
 		const int x = o->xPosParent + o->xPos + dx;
@@ -944,10 +1268,164 @@ void Game::applyStrafePush(int xBefore, int zBefore) {
 				o->room = room;
 			}
 			_currentObject = o_current;
-			return;
+			return true;
 		}
 		_currentObject = o_current;
 	}
+	return false;
+}
+
+// Combat roll (mouse look, F): the game has no roll animation. The player crouches (the
+// duck input is held), the crouched model turns over once (drawn, see getRollAngle) and
+// he is pushed along the roll each tick, with the collision test of the game.
+void Game::applyRollPush() {
+	if (_rollTicks <= 0) {
+		return;
+	}
+	GameObject *o = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (o && _rollTicks <= kRollTicks - 1) { // the first tick crouches
+		static const int kRollStep = 2 << 15; // units per tick
+		pushPlayer(o, _rollYaw, kRollStep);
+	}
+	--_rollTicks;
+}
+
+// The animation frame an object is drawn with: its current one, or for the rolling
+// player a tucked pose (the game has no roll: running or slowing down it would show the
+// run with the legs out). The tuck is the most compact crouch frame of the player's
+// model in the level, found once.
+int16_t Game::getDrawnFrameKey(GameObject *o) {
+	const int16_t key = _res.getChild(kResType_ANI, o->anim.currentAnimKey);
+	if (_rollTicks <= 0 || !isMouseLookActive() || o->objKey != _varsTable[kVarPlayerObject] || key == 0) {
+		return key;
+	}
+	if (_rollTuckFrame == 0) {
+		_rollTuckFrame = findTuckFrame(key);
+	}
+	return (_rollTuckFrame > 0) ? _rollTuckFrame : key;
+}
+
+int16_t Game::findTuckFrame(int16_t currentFrame) {
+	const uint8_t *p_cur = _res.getData(kResType_ANI, currentFrame, "ANIFRAM");
+	if (!p_cur || p_cur[2] != 9) {
+		return -1;
+	}
+	const uint8_t *f_cur = _res.getData(kResType_F3D, READ_LE_UINT16(p_cur), "FORM3D");
+	if (!f_cur) {
+		return -1;
+	}
+	const int polyKey = READ_LE_UINT16(f_cur + 16);
+	int16_t best = -1;
+	float bestRadius = 1e9f;
+	for (int node = 1; node < _res._treesTableCount[kResType_ANI]; ++node) {
+		const int16_t frame = _res.getChild(kResType_ANI, node);
+		if (frame <= 0 || frame >= _res._treesTableCount[kResType_ANI] || !_res._treesTable[kResType_ANI][frame].data) {
+			continue;
+		}
+		const uint8_t *p_anifram = _res.getData(kResType_ANI, frame, "ANIFRAM");
+		if (!p_anifram || p_anifram[2] != 9 || p_anifram[3] != 0) {
+			continue; // a mesh, facing straight
+		}
+		const int16_t f3dKey = READ_LE_UINT16(p_anifram);
+		if (f3dKey <= 0 || f3dKey >= _res._treesTableCount[kResType_F3D] || !_res._treesTable[kResType_F3D][f3dKey].data) {
+			continue;
+		}
+		const uint8_t *p_form3d = _res.getData(kResType_F3D, f3dKey, "FORM3D");
+		const uint8_t *p_vertices = _res.getData(kResType_F3D, f3dKey, "F3DDATA");
+		if (!p_form3d || !p_vertices || READ_LE_UINT16(p_form3d + 16) != polyKey) {
+			continue;
+		}
+		const int count = READ_LE_UINT16(p_form3d + 18);
+		if (count <= 0) {
+			continue;
+		}
+		// crouched (low) and compact: the smallest radius around the mass centre, in the
+		// true proportions (mesh x, z 1/8 of a unit, y 1/4 on screen)
+		float cx = 0, cy = 0, cz = 0;
+		int ymin = 1 << 20, ymax = -(1 << 20);
+		for (int i = 0; i < count; ++i) {
+			const Vertex v = READ_VERTEX32(p_vertices + i * 4);
+			cx += v.x / 8.f;
+			cy += v.y / 4.f;
+			cz += v.z / 8.f;
+			ymin = MIN(ymin, v.y);
+			ymax = MAX(ymax, v.y);
+		}
+		if (ymax - ymin < 40 || ymax - ymin > 50 || ymax < 120) {
+			continue; // crouched only: not standing, not lying, the feet on the floor (126)
+		}
+		cx /= count;
+		cy /= count;
+		cz /= count;
+		float radius = 0;
+		for (int i = 0; i < count; ++i) {
+			const Vertex v = READ_VERTEX32(p_vertices + i * 4);
+			const float dx = v.x / 8.f - cx, dy = v.y / 4.f - cy, dz = v.z / 8.f - cz;
+			radius = MAX(radius, dx * dx + dy * dy + dz * dz);
+		}
+		if (radius < bestRadius) {
+			bestRadius = radius;
+			best = frame;
+		}
+	}
+	return best;
+}
+
+// The player model is turned over while rolling, around his mass centre (the mean of
+// its vertices). Returns how much higher to draw him (world units, 15 bit fixed point)
+// so no part goes below the floor during the turn.
+int Game::setSceneObjectRoll(const SceneObject *so) {
+	if ((_rollTicks <= 0 && _debugRollAngle < 0) || !isMouseLookActive() || _drawingInset || so->o->objKey != _varsTable[kVarPlayerObject]) {
+		return 0;
+	}
+	const float angle = (_debugRollAngle >= 0) ? _debugRollAngle : getRollAngle();
+	if (angle <= 0.f || angle >= 360.f || so->verticesCount <= 0) {
+		return 0;
+	}
+	int sx = 0, sy = 0, sz = 0;
+	for (int i = 0; i < so->verticesCount; ++i) {
+		const Vertex v = so->blendVertices ? so->blendVertices[i] : READ_VERTEX32(so->verticesData + i * 4);
+		sx += v.x;
+		sy += v.y;
+		sz += v.z;
+	}
+	// mesh x and z are 1/8 of a world unit, y 1/2 (see Render::beginObjectDraw)
+	const float n = (float)so->verticesCount;
+	const float px = sx / n / 8.f, py = sy / n / 2.f, pz = sz / n / 8.f;
+	// forward or backward: around the side axis, sideways: around the forward axis
+	if (_rollSideways != 0) {
+		_render->setObjectRoll(_rollSideways * angle, 0.f, 1.f, px, py, pz);
+	} else {
+		_render->setObjectRoll(_rollBackward ? angle : -angle, 1.f, 0.f, px, py, pz); // head first, forward
+	}
+	// the lowest point of the turned model, in the true proportions (y is halved on
+	// screen): lift the model so it stays on the floor (mesh y 126 is the floor)
+	const float a = angle * (float)M_PI / 180.f;
+	const float c = cosf(a), s = sinf(a);
+	float lowest = 0.f; // true units below the pivot
+	for (int i = 0; i < so->verticesCount; ++i) {
+		const Vertex v = so->blendVertices ? so->blendVertices[i] : READ_VERTEX32(so->verticesData + i * 4);
+		const float dy = (v.y / 2.f - py) * .5f;
+		const float dh = (_rollSideways != 0) ? (v.x / 8.f - px) : (v.z / 8.f - pz);
+		const float y = dy * c + dh * s * ((_rollSideways != 0) ? 1.f : -1.f);
+		const float y2 = dy * c - dh * s * ((_rollSideways != 0) ? 1.f : -1.f);
+		lowest = MAX(lowest, MAX(y, y2)); // either way round, keep the deepest
+	}
+	const float floor = (63.f - py) * .5f; // true units from the pivot down to the floor
+	const float lift = MAX(0.f, lowest - floor) * 2.f; // world units
+	return (int)(lift * (1 << kPosShift));
+}
+
+// the turn of the rolling model, 0..360 degrees, smooth between the ticks
+float Game::getRollAngle() const {
+	if (_rollTicks <= 0) {
+		return 0.f;
+	}
+	// the first ticks crouch (the game takes 2 ticks to tuck the player), then the turn
+	static const int kTuckTicks = 2;
+	const float t = (_interFrameT >= 0) ? _interFrameT / 256.f : 0.f;
+	const float done = (kRollTicks - _rollTicks) + t - kTuckTicks;
+	return CLIP(done / (float)(kRollTicks - kTuckTicks), 0.f, 1.f) * 360.f;
 }
 
 void Game::updateAutoUse() {
@@ -1286,7 +1764,7 @@ void Game::drawFps() {
 // Centre of the vertices of the current animation frame of the object, in world units
 // relative to its anchor before the rotation (and the yaw it is drawn with)
 bool Game::getPoseCentre(GameObject *o, int *cx, int *cz, int *pitch) {
-	const int16_t key = _res.getChild(kResType_ANI, o->anim.currentAnimKey);
+	const int16_t key = getDrawnFrameKey(o);
 	if (key == 0) {
 		return false;
 	}
@@ -1360,6 +1838,8 @@ void Game::drawHud(bool update) {
 			drawString(msg->desc.xPos, msg->desc.yPos, (const char *)msg->desc.data, msg->desc.font, 0);
 		}
 	}
+	drawAmmoWheel();
+	drawHelp(); // on top of everything
 }
 
 // Mouse look runs at the display rate: between two game ticks (50ms) the scene is
@@ -1391,7 +1871,7 @@ bool Game::drawInterFrame(int msSinceTick) {
 	const int xBodyTick = _plyBodyX, zBodyTick = _plyBodyZ;
 	setPlayerBodyDrawPos(o_ply, xPivot, zPivot);
 
-	_yRotObserver = (-getAimYaw(o_ply)) & 1023;
+	_yRotObserver = (-getAimYaw(o_ply) - _debugCamYaw) & 1023; // _debugCamYaw: headless tests only
 	placeShoulderCamera(xPivot, zPivot);
 	updateObserverSinCos();
 	const int dz = (_zTransform * _mainCam.focal) << kPosShift;

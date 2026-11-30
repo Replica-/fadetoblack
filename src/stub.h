@@ -37,6 +37,8 @@ enum {
 	kKeyCodeCheatLifeCounter,
 	kKeyCodeToggleFog,
 	kKeyCodeToggleGouraudShading,
+	kKeyCodeHelp,    // show / hide the controls help
+	kKeyCodeRoll,    // mouse look: combat roll (forward, or the direction held)
 };
 
 enum {
@@ -66,11 +68,19 @@ struct GameStub {
 	virtual bool hasMouseLook() = 0;      // scheme enabled (keyboard layout uses WASD)
 	virtual bool isMouseLookActive() = 0; // in game play, mouse should be captured
 	virtual void queueMouseLook(int dx, int dy) = 0;
-	virtual void queueMouseButton(int button, int down) = 0; // 0 left, 1 right
+	virtual void queueMouseButton(int button, int down) = 0; // 0 left, 1 right, 2 middle
+	virtual void queueMouseWheel(int steps) = 0; // mouse look: camera distance (> 0 closer)
+	virtual void queueKeyTap(int keycode) = 0;   // a key press (not a repeat): double taps roll
 	virtual void dumpState(FILE *fp) = 0; // --autotest diagnostics
 	virtual void dumpNearbyObjects(FILE *fp) = 0;
 	virtual void dumpAllObjects(FILE *fp) = 0;
+	virtual void debugGiveAmmo(const char *itemName) = 0; // as taking that item from a cupboard
+	virtual void debugScanAnims(FILE *fp) = 0; // the player's animation frames and their body height
+	virtual void debugCameraYaw(int yaw) = 0;  // the camera turned around the player (side views)
+	virtual void debugRollAngle(int angle) = 0; // the roll drawn frozen at angle (degrees), -1 off
 	virtual void setFps(int fps) = 0; // shown in the top right corner during game play
+	virtual bool isHelpVisible() = 0;  // the controls help (F1) is shown: game paused (mouse look)
+	virtual void hideHelp() = 0;
 	virtual void debugTeleport(int x, int z, int yaw) = 0; // --autotest only, units of 1/16 world unit
 };
 

@@ -75,7 +75,10 @@ struct Render {
 	float getViewFanTangent() const;
 	bool isCenteredProjection() const;
 	void setViewClip(bool on, float x, float z, float nx, float nz); // world units, keeps the side the normal points to
-	void suspendViewClip(bool suspend); // floors and ceilings are not cut // horizontal half width (tangent) the view covers on the map, tilt included
+	void suspendViewClip(bool suspend); // floors and ceilings are not cut
+	// the next beginObjectDraw turns the model by angle (degrees) around the axis (in
+	// the model's yaw frame) through the pivot point (world units, from its origin)
+	void setObjectRoll(float angle, float axisX, float axisZ, float pivotX, float pivotY, float pivotZ); // horizontal half width (tangent) the view covers on the map, tilt included
 
 	bool hasTexture(int16_t key);
 	void prepareTextureLut(const uint8_t *data, int w, int h, const uint8_t *clut, int16_t texKey);

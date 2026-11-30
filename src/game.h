@@ -862,6 +862,43 @@ struct Game {
 	void drawInteractPrompts();
 	void updateMapSeen();
 	void drawMinimap();
+	bool _helpVisible;       // controls help shown (F1)
+	// combat roll (mouse look, F): crouched, the model turned over once, pushed along
+	enum { kRollTicks = 14 };
+	bool _rollRequest;
+	int _rollRequestDir;     // double tap: 0 forward, -1 left, 1 right; 2 F (the keys held)
+	int _lastTapKey, _lastTapTick; // double tap detection
+	int _rollTicks;          // ticks left
+	int _rollYaw;            // the way it goes
+	int _rollSideways;       // -1 left, 1 right, 0 forward / backward
+	bool _rollBackward;
+	bool pushPlayer(GameObject *o, int yaw, int step);
+	void applyRollPush();
+	float getRollAngle() const;
+	int setSceneObjectRoll(const SceneObject *so); // returns the lift (world, 15 bit fixed point)
+	int16_t _rollTuckFrame;  // the tucked pose drawn while rolling (0 not looked for yet, -1 none)
+	int16_t getDrawnFrameKey(GameObject *o);
+	int16_t findTuckFrame(int16_t currentFrame);
+	int _debugCamYaw;        // headless tests: the camera turned around the player (1024 per turn)
+	int _debugRollAngle;     // headless tests: the roll drawn at this angle (degrees), -1 off
+	// over the shoulder camera distance behind the player (units, a cell is 16): the
+	// mouse wheel changes it, middle click resets it; it eases to the target
+	enum { kCamDistanceDefault = 24, kCamDistanceMin = 12, kCamDistanceMax = 72, kCamDistanceStep = 4 };
+	int _camDistanceTarget;
+	int _camDistance;        // eased, 1/256 units
+	// ammo wheel (mouse look, hold Tab): the mouse points at an ammo type, it is
+	// selected when Tab is released
+	enum { kAmmoWheelMax = 8 };
+	bool _ammoWheelOpen;
+	int _ammoWheelX, _ammoWheelY;  // mouse movement since it opened (pointer)
+	GameObject *_ammoWheelPick;    // to select on the next tick (0 none)
+	int getAmmoList(GameObject **list, int max);
+	int getAmmoWheelHovered(int count) const; // -1: none (pointer near the centre)
+	void openAmmoWheel(bool open);
+	void selectAmmo(GameObject *o);
+	void drawAmmoWheel();
+	void drawHelp();
+	void drawHelpColumn(const char *title, const void *lines, int x, int y, int w);
 	bool isAimingAtInteractiveObject(GameObject **found = 0);
 	bool hasLineOfSight(int x0, int z0, int x1, int z1) const;
 	int collectInteractables(Interactable *list, int max);

@@ -427,7 +427,11 @@ struct GameStub_F2B : GameStub {
 			_g->inp.spaceKey = pressed;
 			break;
 		case kKeyCodeTab:
-			_g->inp.tabKey = pressed;
+			if (isMouseLookActive()) {
+				_g->openAmmoWheel(pressed != 0); // hold Tab: ammo wheel (see Game::drawAmmoWheel)
+			} else {
+				_g->inp.tabKey = pressed; // the inventory screen: change category
+			}
 			break;
 		case kKeyCodeEscape:
 			_g->inp.escapeKey = pressed;
@@ -471,6 +475,17 @@ struct GameStub_F2B : GameStub {
 		case kKeyCodeToggleGouraudShading:
 			if (_renderParams.gouraud) {
 				_render->toggleGouraudShading();
+			}
+			break;
+		case kKeyCodeHelp:
+			if (pressed) {
+				_g->_helpVisible = !_g->_helpVisible;
+			}
+			break;
+		case kKeyCodeRoll:
+			if (pressed) {
+				_g->_rollRequest = true;
+				_g->_rollRequestDir = 2; // the way A / D / S are held, forward otherwise
 			}
 			break;
 		}
@@ -622,6 +637,13 @@ struct GameStub_F2B : GameStub {
 		return _state == kStateGame && _g->isMouseLookActive();
 	}
 	virtual void queueMouseLook(int dx, int dy) {
+		if (isMouseLookActive() && _g->_ammoWheelOpen) {
+			// the mouse points at an ammo type, the view does not turn
+			static const int kMax = 400;
+			_g->_ammoWheelX = CLIP(_g->_ammoWheelX + dx, -kMax, kMax);
+			_g->_ammoWheelY = CLIP(_g->_ammoWheelY + dy, -kMax, kMax);
+			return;
+		}
 		if (isMouseLookActive()) {
 			_g->_mouseLookDx += dx * _g->_params.mouseLookSensitivity;
 			_g->_mouseLookDy += dy * _g->_params.mouseLookSensitivity;
@@ -653,7 +675,35 @@ struct GameStub_F2B : GameStub {
 		}
 		fprintf(fp, "aim %d strafe %d ", _g->_aimYawValid ? _g->_aimYaw : -1, _g->_strafeOffset);
 		fprintf(fp, "blended %d/%d ", _g->_blendStatBlended, _g->_blendStatMeshes);
-		fprintf(fp, "camclip %d ", _g->_camClipActive ? 1 : 0);
+		fprintf(fp, "camclip %d camdist %d/%d roll %d tuck %d ", _g->_camClipActive ? 1 : 0, _g->_camDistance >> 8, _g->_camDistanceTarget, _g->_rollTicks, _g->_rollTuckFrame);
+		if (o) { // body height of the current animation frame (mesh units)
+			const int16_t key = _g->_res.getChild(kResType_ANI, o->anim.currentAnimKey);
+			const uint8_t *p_anifram = key ? _g->_res.getData(kResType_ANI, key, "ANIFRAM") : 0;
+			if (p_anifram && p_anifram[2] == 9) {
+				const int16_t f3dKey = READ_LE_UINT16(p_anifram);
+				const uint8_t *p_form3d = _g->_res.getData(kResType_F3D, f3dKey, "FORM3D");
+				const uint8_t *p_vertices = _g->_res.getData(kResType_F3D, f3dKey, "F3DDATA");
+				if (p_form3d && p_vertices) {
+					const int count = READ_LE_UINT16(p_form3d + 18);
+					int ymin = 1 << 20, ymax = -(1 << 20);
+					for (int i = 0; i < count; ++i) {
+						const Vertex v = READ_VERTEX32(p_vertices + i * 4);
+						ymin = MIN(ymin, v.y);
+						ymax = MAX(ymax, v.y);
+					}
+					fprintf(fp, "poseh %d (y %d..%d) ", ymax - ymin, ymin, ymax);
+				}
+			}
+		}
+		if (_state == kStateGame) {
+			GameObject *ammo[Game::kAmmoWheelMax];
+			const int ammoCount = _g->getAmmoList(ammo, Game::kAmmoWheelMax);
+			fprintf(fp, "ammolist");
+			for (int i = 0; i < ammoCount; ++i) {
+				fprintf(fp, "%s'%s' %d+%d", i ? ", " : " ", ammo[i]->text ? ammo[i]->text : "?", ammo[i]->customData[0], ammo[i]->customData[1]);
+			}
+			fprintf(fp, " wheel %d ", _g->_ammoWheelOpen ? 1 : 0);
+		}
 		fprintf(fp, "camstate %d inset %d viewkey %d tilt %d ", _g->_cameraState, _g->_mouseLookInset ? 1 : 0, _g->_cameraViewKey, _g->_mouseLookTilt);
 		fprintf(fp, "state %d level %d mouselook %d yaw %d gunpos %d (var9 %d) life %d ammo %d aimInteractive %d\n",
 			_state, _g->_level, isMouseLookActive() ? 1 : 0, o ? (o->pitch & 1023) : -1,
@@ -677,6 +727,12 @@ struct GameStub_F2B : GameStub {
 	}
 	virtual void setFps(int fps) {
 		_g->_fpsDisplay = fps;
+	}
+	virtual bool isHelpVisible() {
+		return _g->_helpVisible && _state == kStateGame;
+	}
+	virtual void hideHelp() {
+		_g->_helpVisible = false;
 	}
 	virtual void debugTeleport(int x, int z, int yaw) {
 		GameObject *o = _g->getObjectByKey(_g->_varsTable[kVarPlayerObject]);
@@ -736,6 +792,98 @@ struct GameStub_F2B : GameStub {
 		}
 		fflush(fp);
 	}
+	// headless tests: the ammo of a cupboard item (named) goes to the inventory, as
+	// Game::doCabinet does when the item is taken
+	virtual void debugGiveAmmo(const char *arg) {
+		if (_state != kStateGame) {
+			return;
+		}
+		char itemName[64]; // the test script turns '_' into spaces
+		snprintf(itemName, sizeof(itemName), "%s", arg);
+		for (char *p = itemName; *p; ++p) {
+			if (*p == ' ') *p = '_';
+		}
+		// the objects tree, depth first (cupboard items are not on the map)
+		GameObject *stack[256];
+		int sp = 0;
+		stack[sp++] = _g->_objectsPtrTable[kObjPtrWorld];
+		while (sp > 0) {
+			GameObject *item = stack[--sp];
+			for (; item; item = item->o_next) {
+				if (item->o_child && sp < 256) {
+					stack[sp++] = item->o_child;
+				}
+				if (item->name && strcmp(item->name, itemName) == 0) {
+					GameObject *ammo = _g->getObjectByKey(item->customData[0]);
+					GameObject *category = ammo ? _g->getObjectByKey(ammo->customData[3]) : 0;
+					if (!ammo || !category) {
+						fprintf(stdout, "autotest: giveammo '%s': no ammo type\n", itemName);
+						return;
+					}
+					_g->setObjectParent(ammo, category);
+					ammo->customData[1] += item->specialData[1][18];
+					if (_g->getMessage(ammo->objKey, 0, &_g->_tmpMsg) && _g->_tmpMsg.data) {
+						ammo->text = (const char *)_g->_tmpMsg.data;
+					}
+					fprintf(stdout, "autotest: giveammo '%s': '%s' +%d\n", itemName, ammo->text ? ammo->text : "?", item->specialData[1][18]);
+					return;
+				}
+			}
+		}
+		fprintf(stdout, "autotest: giveammo '%s': not found\n", itemName);
+	}
+	virtual void debugCameraYaw(int yaw) {
+		_g->_debugCamYaw = yaw;
+	}
+	virtual void debugRollAngle(int angle) {
+		_g->_debugRollAngle = angle;
+	}
+	// headless tests: the animation nodes whose frame is a mesh of the player's model
+	// (same polygons as his current frame), with the body height of that frame
+	virtual void debugScanAnims(FILE *fp) {
+		GameObject *o = _g->getObjectByKey(_g->_varsTable[kVarPlayerObject]);
+		if (!o || _state != kStateGame) {
+			return;
+		}
+		Resource &res = _g->_res;
+		const int16_t cur = res.getChild(kResType_ANI, o->anim.currentAnimKey);
+		const uint8_t *p_cur = cur ? res.getData(kResType_ANI, cur, "ANIFRAM") : 0;
+		if (!p_cur || p_cur[2] != 9) {
+			return;
+		}
+		const uint8_t *f_cur = res.getData(kResType_F3D, READ_LE_UINT16(p_cur), "FORM3D");
+		const int polyKey = READ_LE_UINT16(f_cur + 16);
+		const int vcount = READ_LE_UINT16(f_cur + 18);
+		fprintf(fp, "scananims: player poly %d vertices %d\n", polyKey, vcount);
+		for (int key = 1; key < res._treesTableCount[kResType_ANI]; ++key) {
+			const int16_t frame = res.getChild(kResType_ANI, key);
+			if (frame <= 0 || frame >= res._treesTableCount[kResType_ANI] || !res._treesTable[kResType_ANI][frame].data) {
+				continue;
+			}
+			const uint8_t *p_anifram = res.getData(kResType_ANI, frame, "ANIFRAM");
+			if (!p_anifram || p_anifram[2] != 9) {
+				continue;
+			}
+			const int16_t f3dKey = READ_LE_UINT16(p_anifram);
+			if (f3dKey <= 0 || f3dKey >= res._treesTableCount[kResType_F3D] || !res._treesTable[kResType_F3D][f3dKey].data) {
+				continue;
+			}
+			const uint8_t *p_form3d = res.getData(kResType_F3D, f3dKey, "FORM3D");
+			const uint8_t *p_vertices = res.getData(kResType_F3D, f3dKey, "F3DDATA");
+			if (!p_form3d || !p_vertices || READ_LE_UINT16(p_form3d + 16) != polyKey) {
+				continue;
+			}
+			const int count = READ_LE_UINT16(p_form3d + 18);
+			int ymin = 1 << 20, ymax = -(1 << 20);
+			for (int i = 0; i < count; ++i) {
+				const Vertex v = READ_VERTEX32(p_vertices + i * 4);
+				ymin = MIN(ymin, v.y);
+				ymax = MAX(ymax, v.y);
+			}
+			fprintf(fp, "scananims: key %d h %d\n", key, ymax - ymin);
+		}
+		fflush(fp);
+	}
 	// every object with a collision box in the level (headless tests)
 	virtual void dumpAllObjects(FILE *fp) {
 		if (_state != kStateGame) {
@@ -779,6 +927,47 @@ struct GameStub_F2B : GameStub {
 			}
 			_g->_mouseRightDown = down != 0;
 			break;
+		case 2:
+			if (down) {
+				_g->_camDistanceTarget = Game::kCamDistanceDefault; // middle click: default distance
+			}
+			break;
+		}
+	}
+	// mouse look: a second press of W, A or D within 300 ms rolls that way (forward,
+	// left, right)
+	virtual void queueKeyTap(int keycode) {
+		if (!isMouseLookActive() || _g->_helpVisible) {
+			return;
+		}
+		int dir;
+		switch (keycode) {
+		case kKeyCodeUp:
+			dir = 0;
+			break;
+		case kKeyCodeLeft:
+			dir = -1;
+			break;
+		case kKeyCodeRight:
+			dir = 1;
+			break;
+		default:
+			_g->_lastTapKey = 0;
+			return;
+		}
+		static const int kDoubleTapTicks = 6; // 300 ms
+		if (_g->_lastTapKey == keycode && _g->_ticks - _g->_lastTapTick <= kDoubleTapTicks) {
+			_g->_rollRequest = true;
+			_g->_rollRequestDir = dir;
+			_g->_lastTapKey = 0;
+		} else {
+			_g->_lastTapKey = keycode;
+			_g->_lastTapTick = _g->_ticks;
+		}
+	}
+	virtual void queueMouseWheel(int steps) {
+		if (isMouseLookActive() && !_g->_helpVisible) {
+			_g->_camDistanceTarget = CLIP(_g->_camDistanceTarget - steps * Game::kCamDistanceStep, (int)Game::kCamDistanceMin, (int)Game::kCamDistanceMax);
 		}
 	}
 };

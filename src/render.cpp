@@ -151,6 +151,8 @@ static GLfloat _cameraPitch;
 static GLfloat _cameraTilt; // mouse look up/down, degrees
 static bool _centeredProjection;
 static bool _viewClip;
+// combat roll of the player model (setObjectRoll), 0 none
+static float _objectRollAngle, _objectRollAxisX, _objectRollAxisZ, _objectRollPivotX, _objectRollPivotY, _objectRollPivotZ;
 static bool _viewClipEnabled; // set up by setupProjection(kProjGame)
 static GLdouble _viewClipPlane[4];
 struct timeval _frameTimeStamp;
@@ -689,7 +691,26 @@ void Render::beginObjectDraw(int x, int y, int z, int ry, int shift) {
 	const GLfloat div = 1 << shift;
 	glTranslatef(x / div, y / div, z / div);
 	glRotatef(ry * 360 / 1024., 0., 1., 0.);
+	if (_objectRollAngle != 0.f) {
+		// turn the model over around its body centre. The camera halves the y axis
+		// (setupProjection), the turn is made in the true proportions.
+		const GLfloat pivotY = _objectRollPivotY * .5f;
+		glScalef(1., 2., 1.);
+		glTranslatef(_objectRollPivotX, pivotY, _objectRollPivotZ);
+		glRotatef(_objectRollAngle, _objectRollAxisX, 0., _objectRollAxisZ);
+		glTranslatef(-_objectRollPivotX, -pivotY, -_objectRollPivotZ);
+		glScalef(1., .5, 1.);
+	}
 	glScalef(1 / 8., 1 / 2., 1 / 8.);
+}
+
+void Render::setObjectRoll(float angle, float axisX, float axisZ, float pivotX, float pivotY, float pivotZ) {
+	_objectRollAngle = angle;
+	_objectRollAxisX = axisX;
+	_objectRollAxisZ = axisZ;
+	_objectRollPivotX = pivotX;
+	_objectRollPivotY = pivotY;
+	_objectRollPivotZ = pivotZ;
 }
 
 void Render::endObjectDraw() {
