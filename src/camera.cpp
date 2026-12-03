@@ -799,47 +799,23 @@ void Game::placeShoulderCamera(int xPly, int zPly) {
 	// distances are true distances: the mouse look projection has the eye at the camera
 	const int kBack = MAX(6, aiming ? distance * 2 / 3 : distance); // behind the player (a cell is 16 units), closer when aiming
 	const int kSide = 4;                // over the right shoulder
-	// above the head (larger is higher), a little higher when further back
+	// above the head (larger is higher), the same at every distance
 	// (the headless side views are at the height of the crouched player)
-	const int kHeight = (_debugCamYaw != 0) ? -52 : -28 + MAX(0, distance - (int)kCamDistanceDefault) / 3;
-	const int kMargin = 6;              // keep away from walls
+	const int kHeight = (_debugCamYaw != 0) ? -52 : -28;
 	// object yaw convention: x += sin(a) * d, z += cos(a) * d
 	const int backYaw = (-_yRotObserver + 512) & 1023;
 	const int sideYaw = (backYaw - 256) & 1023; // to the right of the player
-	int side = updateCameraDist(xPly, zPly, sideYaw, (kSide + kMargin) << 15) - (kMargin << 15);
-	if (side < 0 || _debugCamYaw != 0) {
-		side = 0; // the headless side views are centred on the player
-	}
-	// the wall rays work per map cell: ease the distances so the camera does not jump
-	// at cell boundaries (faster when a wall pulls it in)
-	if (_camSmoothValid) {
-		side = _camSide + (side - _camSide) / ((side < _camSide) ? 2 : 6);
-	}
+	// Walls never move the camera: it always keeps its place behind the shoulder and
+	// goes through walls, what hides the player is sliced away below.
+	const int side = (_debugCamYaw != 0) ? 0 : (kSide << 15); // the headless side views are centred on the player
 	_camSide = side;
 	const int xShoulder = xPly + fixedMul(g_sin[sideYaw], side, 15);
 	const int zShoulder = zPly + fixedMul(g_cos[sideYaw], side, 15);
 	_camSmoothValid = true;
-	// the camera always stays at its distance, a wall behind the player does not push it
-	// in: the camera goes through the wall, what hides the player is sliced away below
-	int back = kBack << 15;
-	const int wall = updateCameraDist(xShoulder, zShoulder, backYaw, (kBack + kMargin) << 15);
-	int inFront = wall - (kMargin << 15); // the camera fits in front of the wall up to there
-	if (inFront < (2 << 15)) {
-		// little room (back to the wall): closer to the wall, over the head
-		inFront = MIN(2 << 15, wall - (2 << 15));
-	}
-	if (inFront < back) {
-		// looking up or down from behind the wall would show the outside of the map:
-		// the camera slides in front of the wall as it tilts (all the way at a third of
-		// the tilt range, about 20 degrees)
-		const int tilt = MIN(ABS(_mouseLookTilt) * 3, (int)kMouseLookTiltMax);
-		back -= (int)((int64_t)(back - inFront) * tilt / kMouseLookTiltMax);
-	}
+	const int back = kBack << 15;
 	_xPosObserver = xShoulder + fixedMul(g_sin[backYaw], back, 15);
 	_zPosObserver = zShoulder + fixedMul(g_cos[backYaw], back, 15);
-	// pulled in (tilted): rise over the head (larger values are higher)
-	const int closer = kBack - (back >> 15);
-	_yPosObserver = (kHeight + (closer > 0 ? closer * 16 / kBack : 0)) << 15;
+	_yPosObserver = kHeight << 15;
 	_focalDistance = 0;
 	// Everything between the camera and the player that hides him (the walls the camera
 	// went through, furniture...) is sliced away: the whole view is cut by a vertical
@@ -863,6 +839,21 @@ void Game::placeShoulderCamera(int xPly, int zPly) {
 		const int t = (plyDepth > 0) ? (int)(((int64_t)rayDepth << 15) / plyDepth) : (1 << 15);
 		_camRayX = _xPosObserver + fixedMul(xPly - _xPosObserver, t, 15);
 		_camRayZ = _zPosObserver + fixedMul(zPly - _zPosObserver, t, 15);
+		// more ray origins just past the cut, across the view to its edges (on the
+		// player's side of the walls)
+		_camRayExtraCount = 0;
+		const int tH = (int)(_render->getViewFanTangent() * 32768);
+		static const int kAcross[] = { -32768, -16384, 16384, 32768 };
+		for (int k = 0; k < 4; ++k) {
+			const int across = fixedMul(fixedMul(tH, kAcross[k], 15), rayDepth, 15);
+			const int x = _xPosObserver + fixedMul(fx, rayDepth, 15) + fixedMul(g_sin[sideYaw], across, 15);
+			const int z = _zPosObserver + fixedMul(fz, rayDepth, 15) + fixedMul(g_cos[sideYaw], across, 15);
+			if (!isViewBlockingCell(x >> 19, z >> 19) && isOnPlayerSide(xPly, zPly, x, z)) {
+				_camRayExtraX[_camRayExtraCount] = x;
+				_camRayExtraZ[_camRayExtraCount] = z;
+				++_camRayExtraCount;
+			}
+		}
 	} else {
 		_camRayX = _xPosObserver;
 		_camRayZ = _zPosObserver;
@@ -915,7 +906,143 @@ int Game::findViewOccluderDepth(int xCam, int zCam, int xPly, int zPly, int side
 			}
 		}
 	}
+	// The corners of the view: lines from the camera along the left and right edges of
+	// the viewport (and halfway). The walls these lines start in or cross before reaching
+	// the player's side of the map (the space he can see) are on the camera's side, all
+	// of that is cut away too. A line that starts on the player's side (the camera in his
+	// room or seeing him through a doorway) goes on through the first wall: if it comes
+	// out on the player's side within a cell (a door frame, a pillar), that wall is
+	// between them and is cut away. Otherwise it is a wall of the room and stays.
+	++_playerSideStamp; // new placement: the cached answers are stale
+	const int tH = (int)(_render->getViewFanTangent() * 32768);
+	static const int kEdges[] = { -32768, -16384, 16384, 32768 };
+	static const int kWallDepth = 20 << 15; // how far through a wall to look for the room
+	for (int k = 0; k < 4; ++k) {
+		const int t = fixedMul(tH, kEdges[k], 15);
+		// direction per unit of depth: forward + t * right
+		const int dx = fx + fixedMul(g_sin[sideYaw], t, 15);
+		const int dz = fz + fixedMul(g_cos[sideYaw], t, 15);
+		int state = -1; // 0 player's side, 1 foreign free space, 2 inside a wall, 3 inside a close wall
+		int entry = 0;
+		for (int depth = 0; depth <= maxDepth; depth += (1 << 13)) { // every quarter unit
+			const int x = xCam + fixedMul(dx, depth, 15);
+			const int z = zCam + fixedMul(dz, depth, 15);
+			if (isViewBlockingCell(x >> 19, z >> 19)) {
+				if (state == 0) {
+					state = 3;
+					entry = depth;
+				} else if (state == 3) {
+					if (depth > entry + kWallDepth) {
+						break; // a thick wall: part of the room
+					}
+				} else {
+					state = 2;
+					best = MAX(best, depth);
+				}
+				continue;
+			}
+			if (state == 0) {
+				continue;
+			}
+			if (isOnPlayerSide(xPly, zPly, x, z)) {
+				if (state == 2 || state == 3) {
+					best = MAX(best, depth); // out of the wall into the player's room
+				}
+				state = 0;
+			} else if (state == 3) {
+				break; // the close wall leads elsewhere: a wall of the room
+			} else {
+				state = 1;
+				best = MAX(best, depth);
+			}
+		}
+	}
 	return best;
+}
+
+// headless tests: the map around the camera, 4 characters per cell (4 units each).
+// # wall, . free, o object, C camera, P player, | cut plane, r ray start, x more ray starts
+void Game::dumpCameraGrid(FILE *fp) {
+	GameObject *o_ply = getObjectByKey(_varsTable[kVarPlayerObject]);
+	if (!o_ply) {
+		return;
+	}
+	// the shoulder camera (_xPosObserver is back to the game's camera after drawing)
+	const int xCam = _mainCam.x, zCam = _mainCam.z;
+	const int xPly = _mainCamPivotX, zPly = _mainCamPivotZ;
+	const int kStep = 1 << 17; // 4 units
+	const int x0 = ((xCam + xPly) / 2) - 14 * kStep;
+	const int z0 = ((zCam + zPly) / 2) - 14 * kStep;
+	fprintf(fp, "camgrid cam %d %d ply %d %d clip %d (x to the right, z down)\n", xCam >> 15, zCam >> 15, xPly >> 15, zPly >> 15, _camClipActive ? 1 : 0);
+	for (int j = 0; j < 28; ++j) {
+		char line[29];
+		for (int i = 0; i < 28; ++i) {
+			const int x = x0 + i * kStep, z = z0 + j * kStep;
+			const int cx = x >> 19, cz = z >> 19;
+			char c = isViewBlockingCell(cx, cz) ? '#' : '.';
+			if (c == '.') {
+				for (CollisionSlot *slot = _sceneCellMap[cx][cz].colSlot; slot; slot = slot->next) {
+					const GameObject *o = slot->o;
+					if (o && o != o_ply && o->o_parent != o_ply && (o->flags[1] & 8) != 0) {
+						const int ox = o->xPosParent + o->xPos, oz = o->zPosParent + o->zPos;
+						if (x + kStep / 2 >= ox + o->xFrm1 && x + kStep / 2 <= ox + o->xFrm2 && z + kStep / 2 >= oz + o->zFrm1 && z + kStep / 2 <= oz + o->zFrm2) {
+							c = 'o';
+						}
+					}
+				}
+			}
+			if (_camClipActive) {
+				const int64_t d = ((int64_t)(x + kStep / 2 - _camClipX) * _camClipNx + (int64_t)(z + kStep / 2 - _camClipZ) * _camClipNz) >> 15;
+				if (ABS(d) < kStep / 2) {
+					c = '|';
+				}
+			}
+			const int xc = x + kStep / 2, zc = z + kStep / 2;
+#define NEAR_CELL(px, pz) (ABS((px) - xc) <= kStep / 2 && ABS((pz) - zc) <= kStep / 2)
+			for (int k = 0; k < _camRayExtraCount && _camClipActive; ++k) {
+				if (NEAR_CELL(_camRayExtraX[k], _camRayExtraZ[k])) c = 'x';
+			}
+			if (_camClipActive && NEAR_CELL(_camRayX, _camRayZ)) c = 'r';
+			if (NEAR_CELL(xPly, zPly)) c = 'P';
+			if (NEAR_CELL(xCam, zCam)) c = 'C';
+#undef NEAR_CELL
+			line[i] = c;
+		}
+		line[28] = 0;
+		fprintf(fp, "camgrid %s\n", line);
+	}
+}
+
+// walls, thin walls, grids, closed doors and outside the map
+bool Game::isViewBlockingCell(int cx, int cz) const {
+	if (cx < 0 || cx >= kMapSizeX || cz < 0 || cz >= kMapSizeZ) {
+		return true;
+	}
+	const CellMap *cell = &_sceneCellMap[cx][cz];
+	return cell->type == 1 || (cell->type >= 3 && cell->type != 20 && cell->type != 32);
+}
+
+// no wall on the line from the player to the point (to the centre of its cell: the
+// answer is kept per cell for the current camera placement, see _playerSideStamp)
+bool Game::isOnPlayerSide(int xPly, int zPly, int x, int z) {
+	const int cx = x >> 19, cz = z >> 19;
+	if (cx < 0 || cx >= kMapSizeX || cz < 0 || cz >= kMapSizeZ) {
+		return false;
+	}
+	uint32_t &cached = _playerSideCache[cx][cz];
+	if ((cached >> 1) == _playerSideStamp) {
+		return (cached & 1) != 0;
+	}
+	const int dx = ((cx << 19) + (1 << 18)) - xPly, dz = ((cz << 19) + (1 << 18)) - zPly;
+	const int steps = (MAX(ABS(dx), ABS(dz)) >> 15) * 2 + 1; // every half unit
+	bool clear = true;
+	for (int i = 0; i <= steps && clear; ++i) {
+		const int px = xPly + (int)((int64_t)dx * i / steps);
+		const int pz = zPly + (int)((int64_t)dz * i / steps);
+		clear = !isViewBlockingCell(px >> 19, pz >> 19);
+	}
+	cached = (_playerSideStamp << 1) | (clear ? 1 : 0);
+	return clear;
 }
 
 // a point is behind the camera clip plane (cut away, between the camera and the player)

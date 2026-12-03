@@ -937,8 +937,10 @@ int Game::rayCastCamera(GameObject *o, int sx, CellMap *cm, RayCastCallbackType 
 	return objKey;
 }
 
-void Game::rayCastWall(int x, int z, bool shiftBack) {
-	++_rayCastCounter;
+void Game::rayCastWall(int x, int z, bool shiftBack, bool newPass) {
+	if (newPass) { // the objects of a cell are listed once per pass
+		++_rayCastCounter;
+	}
 
 	_xPosRay = x << 2;
 	_zPosRay = z << 2;

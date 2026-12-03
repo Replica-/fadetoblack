@@ -77,6 +77,7 @@ struct GameStub {
 	virtual void debugGiveAmmo(const char *itemName) = 0; // as taking that item from a cupboard
 	virtual void debugScanAnims(FILE *fp) = 0; // the player's animation frames and their body height
 	virtual void debugCameraYaw(int yaw) = 0;  // the camera turned around the player (side views)
+	virtual void dumpCameraGrid(FILE *fp) = 0; // the map cells around the camera
 	virtual void debugRollAngle(int angle) = 0; // the roll drawn frozen at angle (degrees), -1 off
 	virtual void setFps(int fps) = 0; // shown in the top right corner during game play
 	virtual bool isHelpVisible() = 0;  // the controls help (F1) is shown: game paused (mouse look)

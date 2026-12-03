@@ -4,6 +4,7 @@
  */
 
 #include <getopt.h>
+#include <math.h>
 #include "file.h"
 #include "game.h"
 #include "mixer.h"
@@ -675,6 +676,11 @@ struct GameStub_F2B : GameStub {
 		}
 		fprintf(fp, "aim %d strafe %d ", _g->_aimYawValid ? _g->_aimYaw : -1, _g->_strafeOffset);
 		fprintf(fp, "blended %d/%d ", _g->_blendStatBlended, _g->_blendStatMeshes);
+		{ // the shoulder camera's distance from the body (tenths of a unit) and height
+			const double cdx = (_g->_mainCam.x - _g->_mainCamPivotX) / 32768., cdz = (_g->_mainCam.z - _g->_mainCamPivotZ) / 32768.;
+			fprintf(fp, "camoff %d camy %d ", (int)(sqrt(cdx * cdx + cdz * cdz) * 10 + .5), _g->_mainCam.y >> 15);
+		}
+		fprintf(fp, "campos %d %d cut %d %d ",_g->_mainCam.x >> 11, _g->_mainCam.z >> 11, _g->_camClipX >> 11, _g->_camClipZ >> 11);
 		fprintf(fp, "camclip %d camdist %d/%d roll %d tuck %d ", _g->_camClipActive ? 1 : 0, _g->_camDistance >> 8, _g->_camDistanceTarget, _g->_rollTicks, _g->_rollTuckFrame);
 		if (o) { // body height of the current animation frame (mesh units)
 			const int16_t key = _g->_res.getChild(kResType_ANI, o->anim.currentAnimKey);
@@ -834,6 +840,9 @@ struct GameStub_F2B : GameStub {
 	}
 	virtual void debugCameraYaw(int yaw) {
 		_g->_debugCamYaw = yaw;
+	}
+	virtual void dumpCameraGrid(FILE *fp) {
+		_g->dumpCameraGrid(fp);
 	}
 	virtual void debugRollAngle(int angle) {
 		_g->_debugRollAngle = angle;

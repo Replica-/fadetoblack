@@ -498,6 +498,8 @@ struct AutoTest {
 				stub->debugScanAnims(stdout);
 			} else if (strcmp(cmd, "camyaw") == 0) {
 				stub->debugCameraYaw(atoi(arg1));
+			} else if (strcmp(cmd, "camgrid") == 0) {
+				stub->dumpCameraGrid(stdout);
 			} else if (strcmp(cmd, "rollangle") == 0) {
 				stub->debugRollAngle(atoi(arg1));
 			} else if (strcmp(cmd, "quit") == 0) {

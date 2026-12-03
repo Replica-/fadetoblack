@@ -117,6 +117,9 @@ void Game::clearGlobalData() {
 	_blendVertexPoolUsed = 0;
 	_camClipActive = false;
 	_camRayX = _camRayZ = 0;
+	_camRayExtraCount = 0;
+	memset(_playerSideCache, 0, sizeof(_playerSideCache));
+	_playerSideStamp = 0;
 	_promptsCount = 0;
 	memset(_mapSeen, 0, sizeof(_mapSeen));
 	_blendStatBlended = _blendStatMeshes = 0;
@@ -3652,6 +3655,10 @@ void Game::redrawSceneGroundWalls() {
 		// is behind a wall (see placeShoulderCamera)
 		rayCastWall(_camRayX << 1, _camRayZ << 1, false);
 		if (_camClipActive) {
+			// the fan from the ray start misses the sides of the view near the cut
+			for (int i = 0; i < _camRayExtraCount; ++i) {
+				rayCastWall(_camRayExtraX[i] << 1, _camRayExtraZ[i] << 1, false, false);
+			}
 			// the cut part of the view (camera to cut): its floor, ceiling and wall caps
 			const int xa = MIN(_xPosObserver, _camRayX) >> 19, xb = MAX(_xPosObserver, _camRayX) >> 19;
 			const int za = MIN(_zPosObserver, _camRayZ) >> 19, zb = MAX(_zPosObserver, _camRayZ) >> 19;

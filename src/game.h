@@ -914,6 +914,11 @@ struct Game {
 	int _camRayX, _camRayZ;  // start of the visibility rays (camera or clip plane)
 	bool isBehindCameraClip(int x, int z) const;
 	int findViewOccluderDepth(int xCam, int zCam, int xPly, int zPly, int sideYaw, int fx, int fz, int maxDepth);
+	bool isViewBlockingCell(int cx, int cz) const;
+	void dumpCameraGrid(FILE *fp);
+	bool isOnPlayerSide(int xPly, int zPly, int x, int z);
+	uint32_t _playerSideCache[kMapSizeX][kMapSizeZ]; // stamp << 1 | on the player's side
+	uint32_t _playerSideStamp;
 	int _interFrameT;        // render-only frame: 0..256 of the way to the next tick, -1 otherwise
 	enum { kBlendVertexPoolSize = 8192 };
 	Vertex _blendVertexPool[kBlendVertexPoolSize];
@@ -1068,7 +1073,8 @@ struct Game {
 	int rayCast(GameObject *o, int x, RayCastCallbackType callback, int type);
 	int rayCastMono(GameObject *o, int x, CellMap *cellMap, RayCastCallbackType callback, int delta);
 	int rayCastCamera(GameObject *o, int x, CellMap *cellMap, RayCastCallbackType callback);
-	void rayCastWall(int x, int z, bool shiftBack = true);
+	void rayCastWall(int x, int z, bool shiftBack = true, bool newPass = true); // newPass false: adds to the previous cast
+	int _camRayExtraX[4], _camRayExtraZ[4], _camRayExtraCount; // more ray origins along the cut
 
 	// saveload.cpp
 	bool saveGameState(int num);
